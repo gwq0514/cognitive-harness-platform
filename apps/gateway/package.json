@@ -1,0 +1,16 @@
+{
+  "name": "@cognitive-harness/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "cognitive-harness-ui": "dist/index.js" },
+  "scripts": { "start": "node dist/index.js" },
+  "dependencies": {
+    "@cognitive-harness/core": "0.1.0",
+    "@cognitive-harness/import": "0.1.0",
+    "@cognitive-harness/sdk": "0.1.0",
+    "@cognitive-harness/storage-sqlite": "0.1.0",
+    "fflate": "^0.8.2"
+  },
+  "engines": { "node": ">=22.13" }
+}

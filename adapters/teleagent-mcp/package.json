@@ -1,0 +1,21 @@
+{
+  "name": "@cognitive-harness/teleagent-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cognitive-harness-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@cognitive-harness/core": "0.1.0",
+    "@cognitive-harness/sdk": "0.1.0",
+    "@cognitive-harness/storage-sqlite": "0.1.0",
+    "@modelcontextprotocol/sdk": "^1.6.1"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

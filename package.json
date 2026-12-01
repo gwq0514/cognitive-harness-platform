@@ -1,0 +1,25 @@
+{
+  "name": "cognitive-harness-platform",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "adapters/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "check": "tsc -b --pretty false",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "ui": "node apps/gateway/dist/index.js",
+    "model:smoke": "node packages/semantic-local/dist/smoke.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/core" },
+    { "path": "./packages/storage-sqlite" },
+    { "path": "./packages/import" },
+    { "path": "./packages/semantic-local" },
+    { "path": "./packages/sdk" },
+    { "path": "./adapters/teleagent-mcp" },
+    { "path": "./adapters/dsh" },
+    { "path": "./adapters/chatgpt" },
+    { "path": "./apps/gateway" }
+  ]
+}

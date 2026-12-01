@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cognitive Harness · 记忆管理台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .memory-actions{display:flex;align-items:center;gap:10px}
+    .persistence-note{margin-top:16px;padding:12px 15px;border:1px solid #cfe5d8;border-radius:12px;background:#edf8f1;color:#376052;font-size:11px;line-height:1.65}
+    .domain-tabs{display:flex;gap:8px;overflow-x:auto;margin-top:18px;padding-bottom:4px}
+    .domain-tab{white-space:nowrap;border:1px solid var(--line);border-radius:20px;background:white;color:var(--muted);padding:8px 12px;cursor:pointer}
+    .domain-tab span{margin-left:5px;color:#91a098;font-size:10px}
+    .domain-tab.active{border-color:var(--green);background:var(--green);color:white}
+    .domain-tab.active span{color:#cdeadd}
+    .memory-view-toolbar{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-top:18px}
+    .memory-view-switch{display:inline-flex;padding:3px;border:1px solid var(--line);border-radius:11px;background:#edf2ef}
+    .memory-view-switch button{border:0;border-radius:8px;padding:8px 14px;background:transparent;color:var(--muted);cursor:pointer}
+    .memory-view-switch button.active{background:white;color:var(--green);box-shadow:0 2px 8px rgba(35,59,48,.1)}
+    .matrix-hint{margin:0;color:var(--muted);font-size:11px;line-height:1.6}
+    .memory-matrix-panel{margin-top:14px;padding:18px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.82)}
+    .memory-matrix-legend{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:14px}
+    .depth-legend,.validity-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:10px}
+    .depth-key{display:inline-flex;align-items:center;gap:5px}
+    .depth-key i{width:10px;height:10px;border-radius:3px;background:var(--depth-color)}
+    .validity-ramp{display:inline-block;width:82px;height:10px;border-radius:10px;background:linear-gradient(90deg,#edf3f0,#4f82b3)}
+    .memory-matrix-scroll{overflow:auto;padding-bottom:4px}
+    .memory-matrix{display:grid;grid-template-columns:minmax(104px,1.15fr) repeat(7,minmax(86px,1fr));min-width:820px;gap:5px}
+    .matrix-axis-corner,.matrix-column-label,.matrix-row-label{display:flex;align-items:center;justify-content:center;min-height:42px;padding:7px;border-radius:8px;color:#4c5c54;font-size:10px;font-weight:700;text-align:center}
+    .matrix-axis-corner{align-items:flex-end;justify-content:flex-start;color:var(--muted);font-weight:500;line-height:1.45}
+    .matrix-row-label{justify-content:flex-start;background:#f2f5f2;padding-left:12px}
+    .matrix-cell{position:relative;min-height:58px;border:1px solid rgba(33,57,47,.09);border-radius:10px;background:#f1f4f1;color:#17372c;cursor:pointer;transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}
+    .matrix-cell:not(:disabled):hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(32,64,51,.14);border-color:rgba(26,85,63,.35)}
+    .matrix-cell.selected{outline:2px solid var(--green);outline-offset:2px}
+    .matrix-cell:disabled{cursor:default;color:#a8b1ac;background:#f6f7f5}
+    .matrix-cell-count{display:inline-grid;place-items:center;min-width:25px;height:25px;padding:0 7px;border-radius:15px;background:rgba(255,255,255,.82);font-size:11px;font-weight:800;box-shadow:0 1px 5px rgba(25,50,40,.1)}
+    .matrix-selection{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:16px;padding:13px 15px;border-radius:12px;background:#edf4ef;color:#355548;font-size:11px;line-height:1.6}
+    .matrix-selection strong{color:var(--ink)}
+    .matrix-selection button{border:0;background:transparent;color:var(--green);cursor:pointer;font-weight:700}
+    .memory-detail-heading{margin:24px 0 -5px;font-size:12px;color:var(--muted)}
+    .pill.depth{border:1px solid var(--depth-border);background:var(--depth-background);color:var(--depth-color);font-weight:700}
+    .memory-card footer button[data-edit-labels]{color:var(--green);font-weight:700}
+    @media(max-width:620px){.memory-actions{width:100%;align-items:stretch;flex-direction:column}}
+    @media(max-width:620px){.memory-view-toolbar,.memory-matrix-legend{align-items:flex-start;flex-direction:column}.memory-matrix-panel{padding:12px}.matrix-hint{max-width:290px}}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">◈</span><div><strong>Cognitive Harness</strong><small>LOCAL MEMORY</small></div></div>
+      <nav aria-label="主导航">
+        <button class="nav-item active" data-view="overview"><span>◎</span>概览</button>
+        <button class="nav-item" data-view="initialize"><span>⇣</span>记忆初始化</button>
+        <button class="nav-item" data-view="candidates"><span>◐</span>待审核 <b id="candidateBadge">0</b></button>
+        <button class="nav-item" data-view="memories"><span>◇</span>当前记忆</button>
+        <button class="nav-item" data-view="settings"><span>⚙</span>配置</button>
+      </nav>
+      <div class="privacy-note"><span class="pulse"></span><div><strong>记忆本地存储</strong><small>分析时对话发往你配置的模型</small></div></div>
+    </aside>
+
+    <main>
+      <header class="topbar"><div><p class="eyebrow">认知记忆系统</p><h1 id="pageTitle">记忆概览</h1></div><div class="identity"><span id="identityDot"></span><div><strong id="identityUser">加载中</strong><small id="identityNamespace">personal</small></div></div></header>
+
+      <section class="view active" id="view-overview">
+        <div class="hero">
+          <div><p class="eyebrow">一份由你掌控的认知档案</p><h2>让每个 Agent<br><em>都认识同一个你</em></h2><p>ChatGPT、TeleAgent 与 DSH 通过同一个本地记忆空间了解你。每条长期记忆都可查看、修改或遗忘。</p><button class="primary" data-go="initialize">开始初始化 <span>→</span></button></div>
+          <div class="orbit" aria-hidden="true"><div class="core">你</div><div class="ring ring-one"></div><div class="ring ring-two"></div><span class="node chatgpt">ChatGPT</span><span class="node teleagent">TeleAgent</span><span class="node dsh">DSH</span></div>
+        </div>
+        <div class="stats">
+          <article><span>已确认记忆</span><strong id="memoryCount">0</strong><small>跨 Agent 共享</small></article>
+          <article><span>待审核候选</span><strong id="candidateCount">0</strong><small>需要你的判断</small></article>
+          <article><span>当前空间</span><strong class="text-stat" id="scopeStat">personal</strong><small id="databaseStat">本地 SQLite</small></article>
+        </div>
+        <section class="panel summary-panel"><div class="panel-heading"><div><p class="eyebrow">系统当前如何理解你</p><h3>认知摘要</h3></div><button class="ghost" id="refreshSummary">刷新</button></div><div class="summary" id="summaryText">尚未建立认知摘要。导入历史对话后，在待审核页面确认值得保留的内容。</div></section>
+      </section>
+
+      <section class="view" id="view-initialize">
+        <div class="intro"><p class="eyebrow">冷启动</p><h2>从历史对话建立初始记忆</h2><p>系统会先在本地解析完整对话，再让你配置的模型综合理解上下文，生成对你的自然语言认知。原话只作为可追溯证据。</p></div>
+        <div class="source-grid">
+          <article class="source-card"><div class="source-icon chatgpt-icon">◎</div><div><span class="status-tag ready">已支持</span><h3>ChatGPT</h3><p>上传官方数据导出 ZIP 或 <code>conversations.json</code>。分支对话只取当前有效分支。</p></div><label class="file-button"><input type="file" data-platform="chatgpt" accept=".zip,.json">选择 ChatGPT 导出文件</label></article>
+          <article class="source-card"><div class="source-icon teleagent-icon">T</div><div><span class="status-tag ready">已支持</span><h3>TeleAgent</h3><p>上传 JSON、JSONL、NDJSON 或 ZIP。支持会话、消息及 session event 结构。</p></div><label class="file-button"><input type="file" data-platform="teleagent" accept=".zip,.json,.jsonl,.ndjson">选择 TeleAgent 历史文件</label></article>
+        </div>
+        <div class="import-progress hidden" id="importProgress"><div class="spinner"></div><div class="progress-copy"><strong id="importProgressTitle">正在本地解析</strong><p id="importProgressText">解析后，对话内容会发往你配置的分析模型。</p><div class="progress-track"><span id="analysisProgressBar"></span></div><small id="analysisProgressMeta">正在准备…</small></div></div>
+        <div class="import-result hidden" id="importResult"></div>
+        <div class="guide panel"><h3>如何获取 ChatGPT 历史</h3><ol><li>打开 ChatGPT 的设置</li><li>进入“数据控制”并选择“导出数据”</li><li>收到邮件后下载 ZIP，直接在本页上传</li></ol></div>
+        <section class="panel initialization-history"><div class="panel-heading"><div><p class="eyebrow">持久化任务记录</p><h3>初始化历史</h3></div><button class="ghost" id="refreshInitializationHistory">刷新</button></div><p class="history-help">每次初始化都会长期保存来源、模型、进度和结果。关闭或刷新页面不会终止后台工作进程。</p><div class="history-list" id="initializationHistory"><div class="empty">暂无初始化历史。</div></div></section>
+      </section>
+
+      <section class="view" id="view-candidates">
+        <div class="section-head"><div><p class="eyebrow">由你决定什么值得被记住</p><h2>待审核候选</h2></div><button class="ghost" id="refreshCandidates">刷新</button></div>
+        <div class="notice">ⓘ 这里只显示模型基于完整对话提炼的认知。原始消息不会被当作长期记忆候选。</div>
+        <div class="card-list" id="candidateList"></div>
+      </section>
+
+      <section class="view" id="view-memories">
+        <div class="section-head"><div><p class="eyebrow">你始终拥有最终控制权</p><h2>当前记忆</h2></div><div class="memory-actions"><button class="ghost" id="exportMemories">批量导出</button><div class="search"><input id="memorySearch" placeholder="搜索记忆内容"><button id="searchMemory">搜索</button></div></div></div>
+        <div class="persistence-note">记忆保存在本机固定数据库中，页面刷新、服务重启或电脑关机不会清空。外部 Agent 可以更新或降权，但物理删除只会在本页经你确认后执行。</div>
+        <div class="memory-view-toolbar"><div class="memory-view-switch" role="group" aria-label="记忆展示方式"><button type="button" class="active" id="memoryMatrixMode" aria-pressed="true">矩阵</button><button type="button" id="memoryListMode" aria-pressed="false">列表</button></div><p class="matrix-hint" id="memoryViewHint">横轴是内容类型，纵轴是生活域。点击有数字的格子查看具体记忆。</p></div>
+        <section class="memory-matrix-panel" id="memoryMatrixPanel" aria-label="记忆二维矩阵">
+          <div class="memory-matrix-legend"><div class="depth-legend" aria-label="抽象深度图例"><span>颜色代表抽象深度</span><span class="depth-key" style="--depth-color:#4e9b75"><i></i>D1 局部事实</span><span class="depth-key" style="--depth-color:#4f82b3"><i></i>D2 场景模式</span><span class="depth-key" style="--depth-color:#8466ad"><i></i>D3 稳定模式</span><span class="depth-key" style="--depth-color:#bb7437"><i></i>D4 核心认知</span></div><div class="validity-legend"><span>浅</span><span class="validity-ramp" aria-hidden="true"></span><span>深 · 平均时间有效性</span></div></div>
+          <div class="memory-matrix-scroll"><div class="memory-matrix" id="memoryMatrix"></div></div>
+          <div class="matrix-selection" id="memoryMatrixSelection"><span>选择一个有记忆的格子，下方会显示该分类的具体内容。</span></div>
+        </section>
+        <div class="domain-tabs" id="memoryDomainTabs" role="tablist" aria-label="按生活域筛选记忆"></div>
+        <p class="memory-detail-heading hidden" id="memoryDetailHeading"></p>
+        <div class="memory-grid" id="memoryList"></div>
+      </section>
+
+      <section class="view" id="view-settings">
+        <div class="intro"><p class="eyebrow">运行与审核偏好</p><h2>配置</h2><p>更换用户 ID 或命名空间会切换到另一个隔离的记忆空间，不会删除原空间的数据。</p></div>
+        <form class="settings-form panel" id="settingsForm">
+          <div class="field wide"><label for="userId">用户 ID</label><input id="userId" name="userId" required maxlength="128"><small>TeleAgent 和 DSH 使用相同 ID 时才会共享记忆。</small></div>
+          <div class="field wide"><label for="namespace">命名空间</label><input id="namespace" name="namespace" required maxlength="128"></div>
+          <div class="field"><label for="defaultMemoryType">默认记忆类型</label><select id="defaultMemoryType" name="defaultMemoryType"></select></div>
+          <div class="field"><label for="defaultDomain">默认生活域</label><select id="defaultDomain" name="defaultDomain"></select></div>
+          <div class="field"><label for="defaultConfidence">默认置信度</label><input id="defaultConfidence" name="defaultConfidence" type="number" min="0" max="1" step="0.05"></div>
+          <div class="field"><label for="candidatePageSize">每页候选数</label><input id="candidatePageSize" name="candidatePageSize" type="number" min="5" max="100"></div>
+          <label class="switch-row wide"><input id="includeDynamicMemories" name="includeDynamicMemories" type="checkbox"><span class="switch"></span><span><strong>检索时包含动态记忆</strong><small>例如情绪状态、短期关注点</small></span></label>
+          <div class="field wide"><label for="llmProvider">认知分析模型接口</label><select id="llmProvider" name="llmProvider"><option value="openai-responses">OpenAI Responses API</option><option value="openai-compatible-chat">OpenAI 兼容 Chat Completions</option></select><small>用于阅读完整对话并生成自然语言认知。</small></div>
+          <div class="field wide"><label for="llmBaseUrl">Base URL</label><input id="llmBaseUrl" name="llmBaseUrl" type="url" required placeholder="https://api.openai.com/v1"></div>
+          <div class="field"><label for="llmModel">模型名称</label><input id="llmModel" name="llmModel" required placeholder="例如 gpt-5-mini"></div>
+          <div class="field"><label for="llmApiKey">API Key</label><input id="llmApiKey" name="llmApiKey" type="password" autocomplete="off" placeholder="仅保存在当前运行进程"><small id="llmSecretStatus">不会写入本地配置文件。</small></div>
+          <div class="field"><label for="targetCandidateCount">目标认知数量</label><input id="targetCandidateCount" name="targetCandidateCount" type="number" min="1" max="100"></div>
+          <div class="field wide"><label for="analysisInstructions">额外分析偏好</label><textarea id="analysisInstructions" name="analysisInstructions" rows="3" maxlength="4000" placeholder="例如：优先关注我的工作方式、交互偏好和长期目标"></textarea></div>
+          <div class="settings-meta wide"><span>本地语义模型</span><code id="embeddingModelStatus">加载中</code></div>
+          <div class="settings-meta wide"><span>模型目录</span><code id="embeddingModelPath">加载中</code></div>
+          <div class="settings-meta wide"><span>数据库</span><code id="databasePath">加载中</code></div>
+          <div class="form-actions wide"><button type="submit" class="primary">保存配置</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="reviewDialog" style="width:min(760px,calc(100vw - 30px))"><form method="dialog" id="reviewForm">
+    <div class="dialog-head"><div><p class="eyebrow">确认长期记忆</p><h3>审核候选</h3></div><button type="button" class="icon-button" data-review-close aria-label="关闭">×</button></div>
+    <input type="hidden" id="reviewCandidateId">
+    <div class="field"><label for="reviewContent">记忆内容</label><textarea id="reviewContent" rows="5" required></textarea></div>
+    <div class="form-grid">
+      <div class="field"><label for="reviewType">内容类型</label><select id="reviewType"></select></div>
+      <div class="field"><label for="reviewDomain">生活域</label><select id="reviewDomain"></select></div>
+      <div class="field"><label for="reviewDepth">抽象深度</label><select id="reviewDepth"></select></div>
+      <div class="field"><label for="reviewConfidence">事实可信度</label><input id="reviewConfidence" type="number" min="0" max="1" step="0.01"></div>
+      <div class="field"><label for="reviewDynamic">动态记忆</label><select id="reviewDynamic"><option value="false">否</option><option value="true">是</option></select></div>
+      <div class="field"><label for="reviewPendingFollowUp">需要后续确认</label><select id="reviewPendingFollowUp"><option value="false">否</option><option value="true">是</option></select></div>
+      <div class="field"><label for="reviewTemporalKind">时间类型</label><select id="reviewTemporalKind"></select></div>
+      <div class="field"><label for="reviewTemporalStatus">时间状态</label><select id="reviewTemporalStatus"></select></div>
+      <div class="field"><label for="reviewTemporalPrecision">时间精度</label><select id="reviewTemporalPrecision"></select></div>
+      <div class="field"><label for="reviewTemporalStart">开始/发生日期</label><input id="reviewTemporalStart" type="date"></div>
+      <div class="field"><label for="reviewTemporalEnd">结束日期</label><input id="reviewTemporalEnd" type="date"></div>
+      <div class="field"><label for="reviewValidity">时间有效性（自动计算）</label><input id="reviewValidity" readonly></div>
+      <div class="field"><label for="reviewSalience">当前显著性（自动计算）</label><input id="reviewSalience" readonly></div>
+      <div class="field wide"><label for="reviewScope">适用标签</label><input id="reviewScope" placeholder="用逗号分隔"></div>
+    </div>
+    <div class="notice">事实可信度由你确认；时间有效性和当前显著性根据时间类型、状态与日期自动计算，不会改写事实真假。</div>
+    <div class="dialog-actions"><button type="button" class="ghost" data-review-close>取消</button><button type="submit" value="default" class="primary">确认并写入</button></div>
+  </form></dialog>
+  <dialog id="editMemoryTagsDialog"><form method="dialog" id="editMemoryTagsForm">
+    <div class="dialog-head"><div><p class="eyebrow">调整记忆分类</p><h3>编辑标签</h3></div><button type="button" class="icon-button" data-memory-edit-close aria-label="关闭">×</button></div>
+    <input type="hidden" id="editMemoryId">
+    <div class="form-grid">
+      <div class="field"><label for="editMemoryDomain">生活域</label><select id="editMemoryDomain" required></select></div>
+      <div class="field"><label for="editMemoryType">内容类型</label><select id="editMemoryType" required></select></div>
+      <div class="field wide"><label for="editMemoryDepth">抽象深度</label><select id="editMemoryDepth" required></select></div>
+    </div>
+    <div class="notice">只修改分类标签，不会改动记忆正文、可信度、时间信息或证据。修改前的版本仍会保留。</div>
+    <div class="dialog-actions"><button type="button" class="ghost" data-memory-edit-close>取消</button><button type="submit" value="default" class="primary">保存标签</button></div>
+  </form></dialog>
+  <div class="toast" id="toast" role="status"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": ["node"]
+  },
+  "references": [
+    { "path": "../../packages/core" },
+    { "path": "../../packages/import" },
+    { "path": "../../packages/storage-sqlite" },
+    { "path": "../../packages/sdk" }
+  ],
+  "include": ["src/**/*.ts"]
+}
