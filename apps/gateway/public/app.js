@@ -1,11 +1,14 @@
+import { AssociationGraph } from '/graph.js'
+
 const TYPES = [['fact','事实'],['pragmatic','语用模式'],['protocol','交互协议'],['emotional','情绪模式'],['value','价值观'],['procedure','行为程序'],['episodic','情景记忆']]
 const DOMAINS = [['intimate','亲密关系'],['family','家庭'],['career','事业'],['social','社交'],['entertainment','娱乐'],['health','健康'],['finance','财务'],['growth','成长'],['basic_cognition','基础认知'],['uncategorized','未分类']]
 const DEPTHS = [['D1','D1 局部事实'],['D2','D2 场景模式'],['D3','D3 稳定模式'],['D4','D4 核心认知']]
 const TEMPORAL_KINDS = [['timeless','长期稳定'],['state','阶段状态'],['event','具体事件']]
 const TEMPORAL_STATUS = [['current','当前有效'],['ended','已经结束'],['planned','计划中'],['occurred','已经发生'],['cancelled','已经取消'],['uncertain','尚不确定']]
 const TEMPORAL_PRECISION = [['instant','精确时刻'],['day','精确到日'],['month','精确到月'],['year','精确到年'],['approximate','大致时间'],['unknown','未知']]
-const DEPTH_COLORS = {D1:'#4e9b75',D2:'#4f82b3',D3:'#8466ad',D4:'#bb7437'}
-const TITLES = {overview:'记忆概览',initialize:'记忆初始化',candidates:'待审核候选',memories:'当前记忆',settings:'系统配置'}
+const DEPTH_COLORS = {D1:'#2dd4bf',D2:'#38bdf8',D3:'#a78bfa',D4:'#fbbf24'}
+const TITLES = {overview:'记忆概览',initialize:'记忆初始化',candidates:'待审核候选',memories:'当前记忆',associations:'联想网络',settings:'系统配置'}
+const ASSOC_LABELS = {related:'语义相关',cause:'因果驱动',evolves:'时间演化',contradicts:'张力/矛盾',evidence:'证据支撑'}
 const RUN_STATUS = {queued:'排队中',running:'分析中',completed:'已完成',failed:'失败',interrupted:'已中断'}
 let state = null
 let toastTimer
@@ -17,6 +20,7 @@ let currentMemories = []
 let selectedMemoryCell = null
 let activeReviewCandidate = null
 let activeEditMemory = null
+let assocGraph = null
 
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => [...document.querySelectorAll(selector)]
@@ -59,6 +63,13 @@ async function loadState() {
   $('#memoryCount').textContent = state.counts.memories
   $('#candidateCount').textContent = state.counts.candidates
   $('#candidateBadge').textContent = state.counts.candidates
+  $('#candidateBadge').dataset.zero = String(state.counts.candidates === 0)
+  const assocBadge = $('#associationBadge')
+  if (assocBadge) {
+    const assocCount = state.counts.associationCandidates ?? 0
+    assocBadge.textContent = assocCount
+    assocBadge.dataset.zero = String(assocCount === 0)
+  }
   $('#scopeStat').textContent = state.config.namespace
   $('#identityUser').textContent = state.config.userId
   $('#identityNamespace').textContent = state.config.namespace
@@ -167,7 +178,7 @@ async function loadInitializationHistory() {
         ? (state?.llmConfigured
           ? `<button class="ghost" data-history-retry="${escapeHtml(run.importBatchId)}">重试</button>`
           : '<button class="ghost" data-history-configure>配置 API Key 后重试</button>') : ''
-    return `<article class="history-card"><header><h4>${run.sourceAgent === 'chatgpt' ? 'ChatGPT' : escapeHtml(run.sourceAgent)} 历史初始化</h4><span class="run-status ${escapeHtml(run.status)}">${escapeHtml(RUN_STATUS[run.status] || run.status)}</span></header><p class="history-meta">${run.conversationCount} 个会话 · ${run.eventCount} 条消息 · ${escapeHtml(run.modelName)}<br>任务 ${escapeHtml(run.runId)} · ${new Date(run.createdAt).toLocaleString()}</p><div class="history-progress"><span style="width:${percent}%"></span></div><p class="history-message">${escapeHtml(run.message)}</p>${run.error ? `<p class="history-error">${escapeHtml(run.error)}</p>` : ''}<footer><span>${run.totalChunks ? `进度 ${run.completedChunks}/${run.totalChunks} · ` : ''}已提炼 ${run.producedCandidates} 条认知</span>${action}</footer></article>`
+    return `<article class="history-card"><header><h4>${run.sourceAgent === 'chatgpt' ? 'ChatGPT' : run.sourceAgent === 'antigravity' ? 'Antigravity' : escapeHtml(run.sourceAgent)} 历史初始化</h4><span class="run-status ${escapeHtml(run.status)}">${escapeHtml(RUN_STATUS[run.status] || run.status)}</span></header><p class="history-meta">${run.conversationCount} 个会话 · ${run.eventCount} 条消息 · ${escapeHtml(run.modelName)}<br>任务 ${escapeHtml(run.runId)} · ${new Date(run.createdAt).toLocaleString()}</p><div class="history-progress"><span style="width:${percent}%"></span></div><p class="history-message">${escapeHtml(run.message)}</p>${run.error ? `<p class="history-error">${escapeHtml(run.error)}</p>` : ''}<footer><span>${run.totalChunks ? `进度 ${run.completedChunks}/${run.totalChunks} · ` : ''}已提炼 ${run.producedCandidates} 条认知</span>${action}</footer></article>`
   }).join('')
   $$('[data-history-review]').forEach(button => button.addEventListener('click',()=>navigate('candidates')))
   $$('[data-history-retry]').forEach(button => button.addEventListener('click',()=>startAnalysis(button.dataset.historyRetry)))
@@ -182,6 +193,7 @@ async function navigate(view) {
   if (view === 'initialize') await loadInitializationHistory()
   if (view === 'candidates') await loadCandidates()
   if (view === 'memories') await loadMemories()
+  if (view === 'associations') await loadAssociations()
   if (view === 'settings') await loadState()
   window.scrollTo({top:0,behavior:'smooth'})
 }
@@ -190,7 +202,7 @@ async function loadCandidates() {
   const {candidates} = await api('/api/candidates')
   const list = $('#candidateList')
   if (!candidates.length) { list.innerHTML = '<div class="empty">没有待审核的认知。请先配置分析模型，再导入 ChatGPT 或 TeleAgent 历史。</div>'; return }
-  list.innerHTML = candidates.map(candidate => `<article class="candidate-card"><div><p>${escapeHtml(candidate.content)}</p><small>模型推断· ${escapeHtml(candidate.reason)} · ${candidate.evidenceEventIds?.length || 1} 条对话证据 · ${new Date(candidate.createdAt).toLocaleString()}</small></div><div class="card-actions"><button class="danger-ghost" data-reject="${escapeHtml(candidate.candidateId)}">拒绝</button><button class="primary" data-review="${escapeHtml(candidate.candidateId)}">审核</button></div></article>`).join('')
+  list.innerHTML = candidates.map(candidate => `<article class="candidate-card"><div><p>${escapeHtml(candidate.content)}</p><div class="candidate-meta"><span class="meta-chip">模型推断</span><span>${escapeHtml(candidate.reason)}</span><span>· ${candidate.evidenceEventIds?.length || 1} 条对话证据</span><span>· ${new Date(candidate.createdAt).toLocaleString()}</span></div></div><div class="card-actions"><button class="danger-ghost" data-reject="${escapeHtml(candidate.candidateId)}">拒绝</button><button class="primary" data-review="${escapeHtml(candidate.candidateId)}">审核</button></div></article>`).join('')
   $$('[data-review]').forEach(button => button.addEventListener('click', () => openReview(candidates.find(item => item.candidateId === button.dataset.review))))
   $$('[data-reject]').forEach(button => button.addEventListener('click', () => rejectCandidate(button.dataset.reject)))
 }
@@ -256,6 +268,142 @@ async function rejectCandidate(candidateId) {
   } catch (error) { toast(error.message,true) }
 }
 
+function ensureAssocGraph() {
+  if (assocGraph) return assocGraph
+  const canvas = $('#assocGraphCanvas')
+  if (!canvas) return null
+  assocGraph = new AssociationGraph(canvas, {
+    onSelectNode: (node, connections) => renderGraphInspector(node, connections),
+    onStatsChange: ({ nodeCount, linkCount }) => {
+      const empty = $('#assocGraphEmpty')
+      if (empty) empty.classList.toggle('hidden', nodeCount > 0)
+      const hint = $('#graphMetaHint')
+      if (hint) {
+        hint.textContent = nodeCount > 0
+          ? `${nodeCount} 个节点 · ${linkCount} 条边 · 拖拽节点 / 滚轮缩放 / 点击查看一跳关联`
+          : '拖拽节点 · 滚轮缩放 · 点击节点查看一跳关联'
+      }
+    },
+  })
+  return assocGraph
+}
+
+function renderGraphInspector(node, connections) {
+  const panel = $('#assocGraphInspector')
+  if (!panel) return
+  if (!node) {
+    panel.classList.add('hidden')
+    panel.innerHTML = ''
+    return
+  }
+  const typeLabel = TYPES.find(([v]) => v === node.type)?.[1] || node.type
+  const domainLabel = DOMAINS.find(([v]) => v === node.domain)?.[1] || node.domain
+  const depthLabel = DEPTHS.find(([v]) => v === node.depth)?.[1] || node.depth
+  const depthColor = DEPTH_COLORS[node.depth] || '#38bdf8'
+  const depthStyle = `--depth-color:${depthColor};--depth-border:${mixColor(depthColor, '#0f1625', 0.55)};--depth-background:${mixColor(depthColor, '#0f1625', 0.84)}`
+
+  const linksHtml = connections.length
+    ? connections.map(conn => {
+      const relLabel = ASSOC_LABELS[conn.type] || conn.type
+      const relClass = `assoc-${escapeHtml(conn.type)}`
+      return `<button type="button" class="graph-inspector-link" data-jump-node="${escapeHtml(conn.other.id)}"><header><span class="pill ${relClass}">${escapeHtml(conn.arrow)} ${escapeHtml(relLabel)} ${Math.round(conn.strength * 100)}%</span>${conn.pending ? '<span class="pill" style="background:rgba(251,191,36,.15);color:#fbbf24">待审核</span>' : ''}</header><p>${escapeHtml(conn.other.content)}</p></button>`
+    }).join('')
+    : '<small style="color:var(--muted)">当前筛选下暂无关联边。</small>'
+
+  panel.innerHTML = `
+    <div class="graph-inspector-head">
+      <div class="meta" style="margin:0;display:flex;gap:6px;flex-wrap:wrap">
+        <span class="pill">${escapeHtml(typeLabel)}</span>
+        <span class="pill domain">${escapeHtml(domainLabel)}</span>
+        <span class="pill depth" style="${depthStyle}">${escapeHtml(depthLabel)}</span>
+      </div>
+      <button type="button" class="icon-button" id="closeGraphInspector" aria-label="关闭节点详情">×</button>
+    </div>
+    <p class="graph-inspector-content">${escapeHtml(node.content)}</p>
+    <div class="graph-inspector-links">
+      <small style="color:var(--muted);font-weight:600">一跳关联 (${connections.length})</small>
+      ${linksHtml}
+    </div>
+  `
+  panel.classList.remove('hidden')
+  $('#closeGraphInspector')?.addEventListener('click', () => {
+    if (assocGraph) {
+      assocGraph.selectedNode = null
+      assocGraph.render()
+    }
+    panel.classList.add('hidden')
+  })
+  panel.querySelectorAll('[data-jump-node]').forEach(btn => {
+    btn.addEventListener('click', () => assocGraph?.selectNodeById(btn.dataset.jumpNode))
+  })
+}
+
+async function loadAssociations() {
+  const data = await api('/api/associations')
+  $('#assocEdgeCount').textContent = data.stats.confirmedEdges
+  $('#assocPendingCount').textContent = data.stats.pendingCandidates
+  $('#assocConnectedRatio').textContent = `${data.stats.connectedMemories} / ${data.stats.totalMemories}`
+  const assocBadge = $('#associationBadge')
+  if (assocBadge) {
+    assocBadge.textContent = data.stats.pendingCandidates
+    assocBadge.dataset.zero = String(data.stats.pendingCandidates === 0)
+  }
+
+  const graph = ensureAssocGraph()
+  if (graph) {
+    graph.handleResize()
+    graph.setData({ edges: data.edges, pendingCandidates: data.pendingCandidates })
+  }
+
+  const candList = $('#assocCandidateList')
+  if (!data.pendingCandidates.length) {
+    candList.innerHTML = '<div class="empty">暂无待审核联想候选。点击上方按钮使用本地向量或 AI 深度推理发现关联。</div>'
+  } else {
+    candList.innerHTML = data.pendingCandidates.map(item => {
+      const label = ASSOC_LABELS[item.type] || item.type
+      const arrow = (item.type === 'related' || item.type === 'contradicts') ? '↔' : '→'
+      const typeClass = `assoc-${escapeHtml(item.type)}`
+      return `<article class="assoc-edge-card"><div class="assoc-pair"><div class="assoc-node">${escapeHtml(item.source?.content || item.sourceMemoryId)}</div><div class="assoc-arrow"><span class="pill ${typeClass}">${escapeHtml(label)} ${Math.round(item.strength * 100)}%</span><span class="arrow-glyph">${arrow}</span></div><div class="assoc-node">${escapeHtml(item.target?.content || item.targetMemoryId)}</div></div><div class="assoc-footer"><span>${escapeHtml(item.reason)}</span><span class="card-actions"><button class="danger-ghost" data-assoc-reject="${escapeHtml(item.candidateId)}">拒绝</button><button class="primary" data-assoc-accept="${escapeHtml(item.candidateId)}">接受并连线</button></span></div></article>`
+    }).join('')
+    $$('[data-assoc-accept]').forEach(btn => btn.addEventListener('click', () => decideAssociation(btn.dataset.assocAccept, 'accept')))
+    $$('[data-assoc-reject]').forEach(btn => btn.addEventListener('click', () => decideAssociation(btn.dataset.assocReject, 'reject')))
+  }
+
+  const edgeList = $('#assocEdgeList')
+  if (!data.edges.length) {
+    edgeList.innerHTML = '<div class="empty">当前还没有已确认的联想边。</div>'
+  } else {
+    edgeList.innerHTML = data.edges.map(edge => {
+      const label = ASSOC_LABELS[edge.type] || edge.type
+      const arrow = edge.direction === 'bidirectional' ? '↔' : '→'
+      const typeClass = `assoc-${escapeHtml(edge.type)}`
+      return `<article class="assoc-edge-card"><div class="assoc-pair"><div class="assoc-node">${escapeHtml(edge.source?.content || edge.sourceMemoryId)}</div><div class="assoc-arrow"><span class="pill ${typeClass}">${escapeHtml(label)} ${Math.round(edge.strength * 100)}%</span><span class="arrow-glyph">${arrow}</span></div><div class="assoc-node">${escapeHtml(edge.target?.content || edge.targetMemoryId)}</div></div></article>`
+    }).join('')
+  }
+}
+
+async function buildAssociations(mode, autoAcceptHighConfidence = false) {
+  const label = mode === 'llm' ? 'AI 深度关系推理' : (autoAcceptHighConfidence ? '本地向量自动发现关联' : '本地向量发现候选')
+  toast(`正在执行${label}…`)
+  try {
+    const result = await api('/api/associations/build', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode, limitPerMemory: 3, autoAcceptHighConfidence }),
+    })
+    toast(`${label}完成：新增 ${result.createdCount} 条${result.autoAcceptedCount ? `（其中 ${result.autoAcceptedCount} 条高置信自动生效）` : ''}`)
+    await Promise.all([loadAssociations(), loadState()])
+  } catch (error) { toast(error.message, true) }
+}
+
+async function decideAssociation(candidateId, action) {
+  try {
+    await api(`/api/associations/candidates/${encodeURIComponent(candidateId)}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+    toast(action === 'accept' ? '已写入联想网络' : '已拒绝该联想候选')
+    await Promise.all([loadAssociations(), loadState()])
+  } catch (error) { toast(error.message, true) }
+}
+
 async function loadMemories() {
   const keyword = $('#memorySearch').value.trim()
   const {memories} = await api(`/api/memories${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`)
@@ -299,9 +447,12 @@ function renderMemoryCards(visibleMemories, emptyMessage) {
   list.innerHTML = visibleMemories.map(memory => {
     const metrics = memory.metrics || {confidence:memory.confidence,validity:1,salience:1,relevance:null,effectiveRecall:null}
     const depthLabel = DEPTHS.find(([value])=>value===memory.depth)?.[1] || `${memory.depth || '未标注深度'}`
-    const depthColor = DEPTH_COLORS[memory.depth] || '#64766d'
-    const depthStyle = `--depth-color:${depthColor};--depth-border:${mixWithWhite(depthColor,.5)};--depth-background:${mixWithWhite(depthColor,.86)}`
-    return `<article class="memory-card"><div class="meta"><span class="pill">${escapeHtml(TYPES.find(([value])=>value===memory.type)?.[1] || memory.type)}</span><span class="pill domain">${escapeHtml(DOMAINS.find(([value])=>value===memory.domain.primary)?.[1] || memory.domain.primary)}</span><span class="pill depth" style="${depthStyle}" title="这条记忆的抽象深度">${escapeHtml(depthLabel)}</span></div><div class="meta"><span class="pill" title="证据对这条记忆的支持强度，不因时间自然下降">事实可信度 ${Math.round(metrics.confidence*100)}%</span><span class="pill" title="这条状态或事实在当前时间是否仍成立">时间有效性 ${Math.round(metrics.validity*100)}%</span><span class="pill" title="当前对话中优先想起它的程度，不改变事实真假">当前显著性 ${Math.round(metrics.salience*100)}%</span></div><p>${escapeHtml(textContent(memory.content))}</p>${memoryTimeLabel(memory) ? `<small>${escapeHtml(memoryTimeLabel(memory))}</small>` : ''}<footer><span>v${memory.version} · ${new Date(memory.lastVerifiedAt).toLocaleDateString()}</span><span><button data-edit-labels="${escapeHtml(memory.memoryId)}">编辑标签</button><button data-degrade="${escapeHtml(memory.memoryId)}">降权</button><button data-delete="${escapeHtml(memory.memoryId)}">删除</button></span></footer></article>`
+    const depthColor = DEPTH_COLORS[memory.depth] || '#64748b'
+    const depthStyle = `--depth-color:${depthColor};--depth-border:${mixColor(depthColor,'#0f1625',.5)};--depth-background:${mixColor(depthColor,'#0f1625',.84)}`
+    const confPct = Math.round(metrics.confidence * 100)
+    const valPct = Math.round(metrics.validity * 100)
+    const salPct = Math.round(metrics.salience * 100)
+    return `<article class="memory-card"><div class="meta"><span class="pill">${escapeHtml(TYPES.find(([value])=>value===memory.type)?.[1] || memory.type)}</span><span class="pill domain">${escapeHtml(DOMAINS.find(([value])=>value===memory.domain.primary)?.[1] || memory.domain.primary)}</span><span class="pill depth" style="${depthStyle}" title="这条记忆的抽象深度">${escapeHtml(depthLabel)}</span></div><div class="memory-metrics"><div class="metric-item" title="证据对这条记忆的支持强度，不因时间自然下降"><header><span>事实可信度</span><strong>${confPct}%</strong></header><div class="metric-bar"><span style="width:${confPct}%"></span></div></div><div class="metric-item validity" title="这条状态或事实在当前时间是否仍成立"><header><span>时间有效性</span><strong>${valPct}%</strong></header><div class="metric-bar"><span style="width:${valPct}%"></span></div></div><div class="metric-item salience" title="当前对话中优先想起它的程度，不改变事实真假"><header><span>当前显著性</span><strong>${salPct}%</strong></header><div class="metric-bar"><span style="width:${salPct}%"></span></div></div></div><p>${escapeHtml(textContent(memory.content))}</p>${memoryTimeLabel(memory) ? `<small class="memory-time">${escapeHtml(memoryTimeLabel(memory))}</small>` : ''}<footer><span>v${memory.version} · ${new Date(memory.lastVerifiedAt).toLocaleDateString()}</span><span class="card-footer-actions"><button data-edit-labels="${escapeHtml(memory.memoryId)}">编辑标签</button><button data-degrade="${escapeHtml(memory.memoryId)}">降权</button><button data-delete="${escapeHtml(memory.memoryId)}">删除</button></span></footer></article>`
   }).join('')
   $$('[data-edit-labels]').forEach(button => button.addEventListener('click', () => openMemoryTagEditor(button.dataset.editLabels)))
   $$('[data-degrade]').forEach(button => button.addEventListener('click', () => forgetMemory(button.dataset.degrade,'degrade')))
@@ -324,31 +475,36 @@ function closeMemoryTagEditor() {
   activeEditMemory = null
 }
 
-function mixWithWhite(hex, amount) {
-  const normalized = hex.replace('#','')
-  const channels = [0,2,4].map(index => Number.parseInt(normalized.slice(index,index+2),16))
-  const mixed = channels.map(channel => Math.round(channel+(255-channel)*amount).toString(16).padStart(2,'0'))
+function mixColor(hex, targetHex, amount) {
+  const parse = value => {
+    const clean = value.replace('#','')
+    return [0,2,4].map(index => Number.parseInt(clean.slice(index,index+2),16))
+  }
+  const from = parse(hex)
+  const to = parse(targetHex)
+  const mixed = from.map((channel, idx) => Math.round(channel+(to[idx]-channel)*amount).toString(16).padStart(2,'0'))
   return `#${mixed.join('')}`
 }
 
 function cellBackground(memories) {
-  if (!memories.length) return '#f6f7f5'
+  const darkBase = '#111a2c'
+  if (!memories.length) return 'rgba(15, 22, 37, 0.55)'
   const validity = memories.reduce((sum,memory)=>sum+(memory.metrics?.validity ?? 1),0)/memories.length
-  const whiten = Math.min(.76,.08+(1-validity)*.68)
+  const darken = Math.min(.78,.24+(1-validity)*.54)
   const counts = Object.fromEntries(DEPTHS.map(([depth])=>[depth,memories.filter(memory=>memory.depth===depth).length]))
   const unclassified = memories.length-Object.values(counts).reduce((sum,count)=>sum+count,0)
-  if (unclassified === memories.length) return mixWithWhite('#7b8b83',whiten)
+  if (unclassified === memories.length) return mixColor('#64748b',darkBase,darken)
   let cursor = 0
   const stops = []
   for (const [depth] of DEPTHS) {
     if (!counts[depth]) continue
     const start = cursor
     cursor += counts[depth]/memories.length*100
-    const color = mixWithWhite(DEPTH_COLORS[depth],whiten)
+    const color = mixColor(DEPTH_COLORS[depth],darkBase,darken)
     stops.push(`${color} ${start.toFixed(2)}%`,`${color} ${cursor.toFixed(2)}%`)
   }
   if (unclassified) {
-    const color = mixWithWhite('#7b8b83',whiten)
+    const color = mixColor('#64748b',darkBase,darken)
     stops.push(`${color} ${cursor.toFixed(2)}%`,`${color} 100%`)
   }
   return `linear-gradient(90deg,${stops.join(',')})`
@@ -491,11 +647,57 @@ async function importFile(input) {
   finally { input.value='' }
 }
 
+async function syncAntigravityLocal() {
+  $('#importProgress').classList.remove('hidden')
+  $('#importResult').classList.add('hidden')
+  $('#importProgressTitle').textContent = '正在扫描本机 Antigravity 对话记录'
+  $('#importProgressText').textContent = '只提取真实用户输入与助手回复，跳过工具日志，并自动幂等去重。'
+  try {
+    const result = await api('/api/import/antigravity/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ maxSessions: 30 }),
+    })
+    if (!state.llmConfigured) {
+      pendingImportBatchId = result.importBatchId
+      $('#importProgress').classList.add('hidden')
+      $('#importResult').innerHTML = `<strong>Antigravity 对话证据已同步</strong><p>已扫描 ${result.scannedFiles} 个会话、解析 ${result.parsedMessages} 条消息（新增 ${result.insertedEvents} 条，跳过重复 ${result.skippedDuplicates} 条）。尚未生成认知记忆，请先配置分析模型。</p><button class="primary" id="goConfigure">配置分析模型</button>`
+      $('#importResult').classList.remove('hidden')
+      $('#goConfigure').addEventListener('click', () => navigate('settings'))
+      toast('Antigravity 对话已同步，待配置模型后分析')
+      return
+    }
+    toast(`已同步 ${result.parsedConversations} 个会话（新增 ${result.insertedEvents} 条消息），开始提炼认知…`)
+    await startAnalysis(result.importBatchId)
+  } catch (error) {
+    $('#importProgress').classList.add('hidden')
+    toast(error.message, true)
+    $('#importResult').innerHTML = `<strong>同步失败</strong><p>${escapeHtml(error.message)}</p>`
+    $('#importResult').classList.remove('hidden')
+  }
+}
+
 $$('.nav-item').forEach(item => item.addEventListener('click',()=>navigate(item.dataset.view)))
 $$('[data-go]').forEach(item => item.addEventListener('click',()=>navigate(item.dataset.go)))
 $$('input[type=file][data-platform]').forEach(input => input.addEventListener('change',()=>importFile(input)))
+$('#syncAntigravityLocal')?.addEventListener('click',syncAntigravityLocal)
 $('#refreshSummary').addEventListener('click',loadSummary)
 $('#refreshCandidates').addEventListener('click',loadCandidates)
+$('#refreshAssociations').addEventListener('click',loadAssociations)
+$('#buildAssocAuto').addEventListener('click',()=>buildAssociations('embedding',true))
+$('#buildAssocReview').addEventListener('click',()=>buildAssociations('embedding',false))
+$('#buildAssocLlm').addEventListener('click',()=>buildAssociations('llm',false))
+$('#graphShowPending')?.addEventListener('change', event => {
+  ensureAssocGraph()?.setShowPending(event.target.checked)
+})
+$$('[data-graph-filter]').forEach(btn => btn.addEventListener('click', () => {
+  $$('[data-graph-filter]').forEach(item => item.classList.toggle('active', item === btn))
+  ensureAssocGraph()?.setTypeFilter(btn.dataset.graphFilter)
+}))
+$('#graphZoomIn')?.addEventListener('click', () => ensureAssocGraph()?.zoomBy(1.22))
+$('#graphZoomOut')?.addEventListener('click', () => ensureAssocGraph()?.zoomBy(0.82))
+$('#graphFit')?.addEventListener('click', () => ensureAssocGraph()?.fitView(true))
+$('#graphRelayout')?.addEventListener('click', () => ensureAssocGraph()?.relayout())
 $('#refreshInitializationHistory').addEventListener('click',loadInitializationHistory)
 $('#searchMemory').addEventListener('click',loadMemories)
 $('#memorySearch').addEventListener('keydown',event=>{if(event.key==='Enter')loadMemories()})
