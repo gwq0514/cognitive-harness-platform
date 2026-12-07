@@ -13,6 +13,7 @@ export interface LocalEmbeddingModelInfo {
 export interface TextEmbeddingModel {
   readonly info: LocalEmbeddingModelInfo
   embed(texts: readonly string[], purpose: EmbeddingPurpose): Promise<number[][]>
+  warmup?(): Promise<void>
 }
 
 export function cosineSimilarity(left: readonly number[], right: readonly number[]): number {

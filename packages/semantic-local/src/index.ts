@@ -55,6 +55,10 @@ export class LocalBgeSmallZhModel implements TextEmbeddingModel {
     }
   }
 
+  async warmup(): Promise<void> {
+    await this.getExtractor()
+  }
+
   async embed(texts: readonly string[], purpose: EmbeddingPurpose): Promise<number[][]> {
     if (!texts.length) return []
     const normalized = texts.map(text => text.normalize('NFKC').trim())

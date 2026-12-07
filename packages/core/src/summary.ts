@@ -1,4 +1,5 @@
 import type { LifeDomain, MemoryRecord } from './memory.js'
+import { temporalValidity } from './temporal.js'
 
 const domainLabels: Record<LifeDomain, string> = {
   intimate: '亲密关系', family: '家庭', career: '事业', social: '社交',
@@ -22,7 +23,12 @@ function truncate(text: string, length: number): string {
 export function generateCognitiveSummary(memories: MemoryRecord[]): string {
   if (memories.length === 0) return ''
   const sections: string[] = []
-  const reliable = memories.filter((memory) => memory.ruleStatus !== 'retired' && memory.ruleStatus !== 'degraded')
+  const reliable = memories.filter((memory) =>
+    memory.ruleStatus !== 'retired'
+    && memory.ruleStatus !== 'degraded'
+    && memory.confidence >= 0.6
+    && temporalValidity(memory) > 0,
+  )
 
   const interactionRules = reliable
     .filter((memory) => memory.type === 'protocol' || memory.type === 'pragmatic')

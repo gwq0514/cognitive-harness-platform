@@ -1,7 +1,7 @@
 /** A platform-neutral record of one message in a source conversation. */
 export type ConversationRole = 'user' | 'assistant' | 'tool' | 'system'
 
-export type AgentSource = 'teleagent' | 'dsh' | 'chatgpt' | 'claude' | 'other'
+export type AgentSource = 'teleagent' | 'dsh' | 'chatgpt' | 'claude' | 'antigravity' | 'other'
 
 export interface ConversationEvent {
   eventId: string

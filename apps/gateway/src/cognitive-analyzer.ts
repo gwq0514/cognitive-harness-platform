@@ -1,4 +1,4 @@
-import type { CognitiveInference, ContentType, ConversationEvent, LifeDomain } from '../../../packages/core/dist/index.js'
+import type { AssociationType, CognitiveInference, ContentType, ConversationEvent, LifeDomain, MemoryRecord } from '../../../packages/core/dist/index.js'
 
 export type LlmProvider = 'openai-responses' | 'openai-compatible-chat'
 
@@ -328,5 +328,104 @@ ${eventTranscript(chunk)}
       }
     }
     throw new Error('分析模型未能返回符合认知协议的结果。')
+  }
+
+  async analyzeAssociations(
+    memories: MemoryRecord[],
+    settings: CognitiveAnalyzerSettings,
+    apiKey: string,
+  ): Promise<Array<{ sourceMemoryId: string; targetMemoryId: string; type: AssociationType; strength: number; reason: string }>> {
+    if (!apiKey.trim() && !settings.llmBaseUrl.startsWith('http://127.0.0.1') && !settings.llmBaseUrl.startsWith('http://localhost')) {
+      throw new Error('请先在配置页设置分析模型的 API Key。')
+    }
+    if (!settings.llmModel.trim()) throw new Error('请先在配置页设置分析模型名称。')
+    const active = memories
+      .filter(memory => memory.confidence >= 0.6 && memory.ruleStatus !== 'retired' && memory.ruleStatus !== 'degraded')
+      .slice(0, 80)
+    if (active.length < 2) return []
+    const validIds = new Set(active.map(m => m.memoryId))
+    const allowedTypes = new Set<AssociationType>(['cause', 'evidence', 'related', 'contradicts', 'evolves'])
+    const listText = active.map(m => `[id=${m.memoryId}] [domain=${m.domain.primary}] [type=${m.type}] [depth=${m.depth}] ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`).join('\n')
+    const systemPrompt = `你是“用户认知联想网络分析器”。你阅读一组已经确认的用户认知记忆，识别它们之间真实、有价值的语义关系，帮助记忆系统在检索时跨领域联想。
+
+支持的关系类型（注意有向性）：
+- cause：source 是 target 的原因、动机或深层驱动力（source → target）。
+- evolves：target 是 source 随时间或经历的演化、更新或深化（source → target）。
+- evidence：source 为 target 提供了具体经历或行为支撑（source → target）。
+- contradicts：source 与 target 存在张力、权衡或潜在矛盾。
+- related：两条认知在主题、场景或方法上高度相关，值得一起召回。
+
+要求：
+1. 宁缺毋滥，只输出有明确逻辑支撑的关系，不要强行连线；最多输出 25 条。
+2. sourceMemoryId 和 targetMemoryId 必须严格使用输入中的 id，且不能相同。
+3. strength 取值 0.50-1.00，表示关系强度；reason 用一句简短中文说明两者为何相关。
+4. 只返回合法 JSON 对象：{"associations":[{"sourceMemoryId":"...","targetMemoryId":"...","type":"cause","strength":0.82,"reason":"..."}]}`
+    const base = settings.llmBaseUrl.replace(/\/+$/u, '')
+    const isResponses = settings.llmProvider === 'openai-responses'
+    const url = `${base}/${isResponses ? 'responses' : 'chat/completions'}`
+    const associationSchema = {
+      type: 'object', additionalProperties: false, required: ['associations'], properties: {
+        associations: {
+          type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            required: ['sourceMemoryId', 'targetMemoryId', 'type', 'strength', 'reason'],
+            properties: {
+              sourceMemoryId: { type: 'string' },
+              targetMemoryId: { type: 'string' },
+              type: { enum: ['cause', 'evidence', 'related', 'contradicts', 'evolves'] },
+              strength: { type: 'number', minimum: 0.5, maximum: 1 },
+              reason: { type: 'string' },
+            },
+          },
+        },
+      },
+    } as const
+    const body = isResponses ? {
+      model: settings.llmModel,
+      input: [
+        { role: 'system', content: [{ type: 'input_text', text: systemPrompt }] },
+        { role: 'user', content: [{ type: 'input_text', text: `请分析以下 ${active.length} 条已确认记忆之间的语义关系：\n\n${listText}` }] },
+      ],
+      text: { format: { type: 'json_schema', name: 'memory_associations', strict: true, schema: associationSchema } },
+    } : {
+      model: settings.llmModel,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: `请分析以下 ${active.length} 条已确认记忆之间的语义关系：\n\n${listText}` },
+      ],
+      response_format: { type: 'json_object' }, temperature: 0.2,
+    }
+    const response = await this.fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(apiKey.trim() ? { authorization: `Bearer ${apiKey.trim()}` } : {}) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(180_000),
+    })
+    const payload = await response.json() as Record<string, unknown>
+    if (!response.ok) {
+      const error = payload.error as { message?: string } | undefined
+      throw new Error(`关系分析模型请求失败：${error?.message ?? response.statusText ?? response.status}`)
+    }
+    const text = extractText(payload, settings.llmProvider)
+    if (!text) return []
+    const parsed = JSON.parse(text) as { associations?: Array<Record<string, unknown>> }
+    if (!Array.isArray(parsed.associations)) return []
+    return parsed.associations
+      .map((item) => ({
+        sourceMemoryId: String(item.sourceMemoryId ?? '').trim(),
+        targetMemoryId: String(item.targetMemoryId ?? '').trim(),
+        type: item.type as AssociationType,
+        strength: Number(item.strength),
+        reason: typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : '模型识别出的记忆语义关联。',
+      }))
+      .filter((item) =>
+        validIds.has(item.sourceMemoryId)
+        && validIds.has(item.targetMemoryId)
+        && item.sourceMemoryId !== item.targetMemoryId
+        && allowedTypes.has(item.type)
+        && Number.isFinite(item.strength)
+        && item.strength >= 0.5 && item.strength <= 1,
+      )
+      .slice(0, 25)
   }
 }

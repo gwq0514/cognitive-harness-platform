@@ -1,9 +1,14 @@
 import type { ContentType, LifeDomain, MemoryRecord } from './memory.js'
+import { cosineSimilarity } from './semantic.js'
 
-/** Shared semantic floor used by routing, context assembly and UI search. */
-export const SEMANTIC_MATCH_THRESHOLD = 0.55
-/** Lower floor allowed only when multiple direct memories corroborate a domain. */
-export const SEMANTIC_CLUSTER_THRESHOLD = 0.5
+/** Shared semantic floor calibrated for bge-small-zh-v1.5 (q8) between colloquial queries and abstract cognition. */
+export const SEMANTIC_MATCH_THRESHOLD = 0.48
+/** Lower floor allowed when multiple direct memories corroborate a domain. */
+export const SEMANTIC_CLUSTER_THRESHOLD = 0.42
+/** Minimum dense semantic score required before lexical cue overlap may provide a bounded hybrid boost. */
+export const SEMANTIC_HYBRID_FLOOR = 0.36
+/** Minimum route confidence required to activate one-hop association expansion. */
+export const ASSOCIATION_EXPANSION_THRESHOLD = 0.48
 
 export interface MemoryRoute {
   useMemory: boolean
@@ -117,9 +122,29 @@ export interface SemanticMemoryScore {
 }
 
 /**
- * Turn already-computed embedding scores into a routing decision. This layer
- * deliberately contains no phrase list or token overlap fallback: if the
- * embedding model cannot establish relevance, the router fails closed.
+ * Combines dense embedding similarity with a bounded lexical cue boost so
+ * concrete entity/term matches can rescue abstract cognitions whose dense
+ * similarity sits slightly below the primary threshold.
+ */
+export function computeHybridScore(semanticScore: number, message: string, memory: MemoryRecord): number {
+  const clamped = Math.max(-1, Math.min(1, semanticScore))
+  if (!message.trim() || clamped < SEMANTIC_HYBRID_FLOOR) return clamped
+  const cues = [
+    typeof memory.content === 'string' ? memory.content : JSON.stringify(memory.content),
+    ...memory.scope,
+  ].filter((value) => value.trim().length > 0)
+  let lexical = 0
+  for (const cue of cues) {
+    lexical = Math.max(lexical, localRoutingCueSimilarity(message, cue))
+  }
+  if (lexical < 0.25) return clamped
+  const boost = Math.min(0.12, (lexical - 0.2) * 0.22)
+  return Math.min(1, clamped + boost)
+}
+
+/**
+ * Turn already-computed embedding scores into a routing decision, optionally
+ * enhanced by bounded hybrid lexical fusion when a natural-language message is provided.
  */
 export function routeMemoryFromSemanticScores(
   memories: MemoryRecord[],
@@ -129,28 +154,21 @@ export function routeMemoryFromSemanticScores(
 ): MemoryRoute {
   const active = memories.filter(memory => memory.confidence >= 0.6 && memory.ruleStatus !== 'retired' && memory.ruleStatus !== 'degraded')
   const scoreById = new Map(semanticScores.map(item => [item.memoryId, Math.max(-1, Math.min(1, item.score))]))
-  const ranked = active.map(memory => ({ memory, score: scoreById.get(memory.memoryId) ?? -1 }))
+  const ranked = active.map(memory => {
+    const rawScore = scoreById.get(memory.memoryId) ?? -1
+    const score = message.trim() ? computeHybridScore(rawScore, message, memory) : rawScore
+    return { memory, score, rawScore }
+  })
     .sort((a, b) => b.score - a.score)
-  // Keep the semantic gate broad enough for natural language and cross-domain
-  // associations. The local embedding model is still the first-stage filter;
-  // routing must not discard useful memories merely because another domain
-  // happens to score slightly higher.
   const top = ranked[0]
   const competingDomainScore = top
     ? ranked.find(item => item.memory.domain.primary !== top.memory.domain.primary)?.score ?? -1
     : -1
   const domainMargin = top ? top.score - competingDomainScore : 0
-  // The user-configured semantic floor is the only relevance gate. Memory type
-  // determines how a hit may be used, but does not add a hidden higher score or
-  // lexical-overlap requirement.
   const policyCandidates = ranked.filter(item => item.memory.type === 'protocol' || item.memory.type === 'pragmatic')
   const qualifiedPolicies = policyCandidates
     .filter(item => item.score >= SEMANTIC_MATCH_THRESHOLD)
     .slice(0, 4)
-  // Direct cognition is a separate background channel. Reviewed facts, values,
-  // emotions, episodes and procedures may be recalled without a behavior
-  // policy when their own learned scope clearly supports the turn. They never
-  // become learnedPolicies and therefore cannot change response behavior.
   const directCandidates = ranked.filter(item => item.memory.type !== 'protocol' && item.memory.type !== 'pragmatic')
   const directClusterCounts = directCandidates
     .filter(item => item.score >= SEMANTIC_CLUSTER_THRESHOLD)
@@ -180,7 +198,7 @@ export function routeMemoryFromSemanticScores(
     confidence: Number(confidence.toFixed(3)),
     matchedPolicyIds: qualifiedPolicies.map(item => item.memory.memoryId),
     matchedMemoryIds: relevant.slice(0, 8).map(item => item.memory.memoryId),
-    allowAssociationExpansion: useMemory && confidence >= 0.58,
+    allowAssociationExpansion: useMemory && confidence >= ASSOCIATION_EXPANSION_THRESHOLD,
     reasons: useMemory ? [
       ...(qualifiedPolicies.length
         ? ['本地向量模型命中且通过适用范围校验的调用策略']
@@ -207,4 +225,42 @@ export function discoverRelatedMemories(source: MemoryRecord, memories: MemoryRe
     .filter(item => item.score >= 0.18)
     .sort((a, b) => b.score - a.score)
     .slice(0, Math.max(0, Math.min(limit, 20)))
+}
+
+export interface EmbeddingRelatedOptions {
+  limit?: number
+  minScore?: number
+}
+
+/**
+ * Discover semantically related memories using real dense embedding vectors
+ * (content/profile/scope chunks) instead of surface character bigrams.
+ */
+export function discoverRelatedMemoriesByEmbeddings(
+  source: MemoryRecord,
+  vectorsByMemoryId: ReadonlyMap<string, readonly (readonly number[])[]>,
+  memories: readonly MemoryRecord[],
+  options: EmbeddingRelatedOptions = {},
+): Array<{ memory: MemoryRecord; score: number }> {
+  const sourceVectors = vectorsByMemoryId.get(source.memoryId)
+  if (!sourceVectors?.length) return []
+  const minScore = options.minScore ?? 0.52
+  const limit = Math.max(0, Math.min(options.limit ?? 5, 20))
+  const results: Array<{ memory: MemoryRecord; score: number }> = []
+  for (const candidate of memories) {
+    if (candidate.memoryId === source.memoryId) continue
+    const targetVectors = vectorsByMemoryId.get(candidate.memoryId)
+    if (!targetVectors?.length) continue
+    let best = -1
+    for (const left of sourceVectors) {
+      for (const right of targetVectors) {
+        const sim = cosineSimilarity(left, right)
+        if (sim > best) best = sim
+      }
+    }
+    if (best >= minScore) {
+      results.push({ memory: candidate, score: Number(best.toFixed(4)) })
+    }
+  }
+  return results.sort((a, b) => b.score - a.score).slice(0, limit)
 }

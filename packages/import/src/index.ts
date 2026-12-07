@@ -64,5 +64,5 @@ export function normalizeHistory(messages: HistoryMessage[], context: ImportCont
   return { events, rejected }
 }
 
-export { parseChatGptExport, parseTeleAgentHistory } from './parsers.js'
+export { parseAntigravityTranscript, parseChatGptExport, parseTeleAgentHistory } from './parsers.js'
 export type { ParsedHistory } from './parsers.js'

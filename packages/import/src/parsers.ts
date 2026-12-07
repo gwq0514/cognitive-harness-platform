@@ -212,3 +212,86 @@ export function parseTeleAgentHistory(rawInput: unknown): ParsedHistory {
   if (!rootItems.length) rejected.push({ reason: '未找到 TeleAgent 会话、消息或事件数组' })
   return { messages, conversationCount: conversationIds.size, rejected }
 }
+
+function cleanAntigravityUserText(raw: string): string {
+  const matches = [...raw.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/gu)]
+  if (matches.length) {
+    return matches.map((m) => m[1].trim()).filter(Boolean).join('\n\n')
+  }
+  return raw
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gu, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gu, '')
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gu, '')
+    .trim()
+}
+
+/**
+ * Parse Antigravity conversation transcripts (`transcript.jsonl` / `transcript_full.jsonl`).
+ * Keeps explicit user inputs and non-empty planner responses while skipping tool outputs.
+ */
+export function parseAntigravityTranscript(rawInput: unknown, fallbackConversationId = 'antigravity-session'): ParsedHistory {
+  const rejected: ParsedHistory['rejected'] = []
+  let items: unknown[] = []
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim()
+    if (trimmed) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        items = Array.isArray(parsed) ? parsed : [parsed]
+      } catch {
+        for (const [lineIndex, line] of trimmed.split(/\r?\n/u).entries()) {
+          if (!line.trim()) continue
+          try {
+            items.push(JSON.parse(line))
+          } catch {
+            rejected.push({ reference: `line:${lineIndex + 1}`, reason: '无法解析 JSONL 行' })
+          }
+        }
+      }
+    }
+  } else if (Array.isArray(rawInput)) {
+    items = rawInput
+  }
+
+  const messages: HistoryMessage[] = []
+  const conversationIds = new Set<string>()
+  for (const [index, entry] of items.entries()) {
+    if (!isObject(entry)) continue
+    const type = asString(entry.type)
+    const source = asString(entry.source)
+    const stepIndex = typeof entry.step_index === 'number' && Number.isFinite(entry.step_index) ? entry.step_index : index
+    const conversationId = asString(entry.conversation_id) ?? asString(entry.conversationId) ?? fallbackConversationId
+
+    if (type === 'USER_INPUT' && (!source || source === 'USER_EXPLICIT')) {
+      const rawContent = typeof entry.content === 'string' ? entry.content : textFromParts(entry.content)
+      const content = cleanAntigravityUserText(rawContent)
+      if (!content) continue
+      messages.push({
+        conversationId,
+        messageId: `${conversationId}:step:${stepIndex}`,
+        role: 'user',
+        content,
+        timestamp: timestamp(entry.created_at),
+        sourceRef: `antigravity:${conversationId}:step:${stepIndex}`,
+      })
+      conversationIds.add(conversationId)
+    } else if (type === 'PLANNER_RESPONSE' && (!source || source === 'MODEL')) {
+      const content = typeof entry.content === 'string' ? entry.content.trim() : ''
+      if (!content) continue
+      messages.push({
+        conversationId,
+        messageId: `${conversationId}:step:${stepIndex}`,
+        role: 'assistant',
+        content,
+        timestamp: timestamp(entry.created_at),
+        sourceRef: `antigravity:${conversationId}:step:${stepIndex}`,
+      })
+      conversationIds.add(conversationId)
+    }
+  }
+
+  if (!messages.length && !rejected.length) {
+    rejected.push({ reason: '未找到有效的 Antigravity 对话消息' })
+  }
+  return { messages, conversationCount: conversationIds.size, rejected }
+}

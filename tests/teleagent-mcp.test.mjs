@@ -20,7 +20,7 @@ test('publishes the owner-bound TeleAgent memory workflow', () => {
   assert.deepEqual(
     TELEAGENT_TOOLS.map((tool) => tool.name),
     [
-      'cognitive_route', 'cognitive_context', 'cognitive_propose',
+      'cognitive_route', 'cognitive_context', 'cognitive_remember', 'cognitive_propose',
       'cognitive_import_history', 'cognitive_list_candidates', 'cognitive_accept_candidate',
       'cognitive_reject_candidate', 'cognitive_recall', 'cognitive_summary',
       'cognitive_update_memory', 'cognitive_add_association', 'cognitive_forget_memory',
@@ -123,7 +123,7 @@ test('completes a real MCP stdio handshake and tool call', async () => {
   try {
     await client.connect(transport)
     const listed = await client.listTools()
-    assert.equal(listed.tools.length, 18)
+    assert.equal(listed.tools.length, 19)
     const result = await client.callTool({ name: 'cognitive_list_candidates', arguments: {} })
     assert.equal(result.isError, undefined)
     assert.deepEqual(JSON.parse(result.content[0].text), [])

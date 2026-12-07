@@ -114,29 +114,31 @@ function compactMemory(memory: { memoryId: string; type: string; content: unknow
 
 export function registerDshMemoryTools(ctx: ToolContext, service: DshCognitiveMemoryService): void {
   registerDshTool(ctx, {
-    name: 'cognitive_route', description: '兼容旧客户端的本地轻量路由；新流程每条真实用户消息直接调用 cognitive_context。',
+    name: 'cognitive_route', description: '兼容旧客户端的本地轻量路由；新流程按需直接调用 cognitive_context 并传入完整 query。',
     parameters: { message: { type: 'string', required: true, description: '当前真实用户消息' } },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args) { return service.routeConversation(args.message) as unknown as JsonValue },
   })
   registerDshTool(ctx, {
-    name: 'cognitive_context', description: '每条真实用户消息先调用一次的轻量动态路由；是否注入认知由 learnedPolicies 决定。',
+    name: 'cognitive_context', description: '按需召回相关认知与 learnedPolicies；优先传入用户完整自然语言 query，简单寒暄或通用问答无需调用。',
     parameters: {
-      keywords: { type: 'array', items: { type: 'string' }, required: true, description: '当前消息的简短语义线索' },
-      domains: { type: 'array', items: { type: 'string', enum: lifeDomains }, description: '直接传入 cognitive_route 返回的 domains，最多 3 个' },
-      types: { type: 'array', items: { type: 'string', enum: contentTypes }, description: '直接传入 cognitive_route 返回的 types，最多 4 个' },
-      expandAssociations: { type: 'boolean', description: '只有 route 允许时才传 true，最多扩展一跳' },
+      query: { type: 'string', description: '用户完整原始消息或自然语言意图（优先于 keywords）' },
+      keywords: { type: 'array', items: { type: 'string' }, description: '兼容旧客户端的简短语义线索' },
+      domains: { type: 'array', items: { type: 'string', enum: lifeDomains }, description: '可选领域过滤，默认不填以支持跨领域召回' },
+      types: { type: 'array', items: { type: 'string', enum: contentTypes }, description: '可选类型过滤' },
+      expandAssociations: { type: 'boolean', description: '是否启用一跳联想扩展，默认 true' },
       maxCharacters: { type: 'number', description: '返回的认知上下文字符预算，默认 1800' },
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args) {
       return service.conversationContext(
-        args.keywords,
+        args.keywords ?? [],
         Math.max(300, Math.min(args.maxCharacters ?? 1800, 6000)),
         {
+          query: args.query,
           domains: args.domains?.slice(0, 3) as LifeDomain[] | undefined,
           types: args.types?.slice(0, 4) as ContentType[] | undefined,
-          expandAssociations: args.expandAssociations ?? false,
+          expandAssociations: args.expandAssociations ?? true,
         },
       ) as unknown as JsonValue
     },
@@ -271,12 +273,15 @@ export function registerDshMemoryTools(ctx: ToolContext, service: DshCognitiveMe
 
   registerDshTool(ctx, {
     name: 'cognitive_build_association_candidates',
-    description: '用本地语义匹配为既有正式记忆生成 related 联想候选；不直接写入联想网络。',
-    parameters: { limitPerMemory: { type: 'number', description: '每条记忆最多生成的候选，默认 3，最大 5' } },
+    description: '用本地 512 维语义向量为既有正式记忆生成 related 联想候选；可选自动接受高置信度关联。',
+    parameters: {
+      limitPerMemory: { type: 'number', description: '每条记忆最多生成的候选，默认 3，最大 5' },
+      autoAcceptHighConfidence: { type: 'boolean', description: '是否自动接受高置信度 related 关联，默认 false' },
+    },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args) {
       const limit = Math.max(1, Math.min(Math.trunc(args.limitPerMemory ?? 3), 5))
-      return { candidates: service.buildAssociationCandidates(limit) } as unknown as JsonValue
+      return { candidates: await service.buildAssociationCandidates(limit, { autoAcceptHighConfidence: Boolean(args.autoAcceptHighConfidence) }) } as unknown as JsonValue
     },
   })
 
@@ -329,6 +334,7 @@ export function createDshPluginService(config: DshPluginConfig): DshCognitiveMem
 
 export function apply(ctx: Context): void {
   const service = createDshPluginService(resolveDshPluginConfig())
+  void service.warmup().catch(() => {})
   ctx.provide('cognitiveMemory', service)
   ctx.on('session/event', (session, event) => { captureDshSessionEvent(service, session, event) })
 

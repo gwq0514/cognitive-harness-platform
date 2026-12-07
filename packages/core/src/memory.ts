@@ -50,10 +50,13 @@ export interface DomainWeight {
   weight: number
 }
 
+export type AssociationDirection = 'outgoing' | 'incoming' | 'bidirectional'
+
 export interface MemoryAssociation {
   targetMemoryId: string
   type: AssociationType
   strength: number
+  direction?: AssociationDirection
 }
 
 export type AssociationCandidateStatus = 'pending_review' | 'accepted' | 'rejected'

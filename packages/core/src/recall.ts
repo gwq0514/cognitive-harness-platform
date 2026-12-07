@@ -46,10 +46,13 @@ export function searchMemories(memories: MemoryRecord[], query: MemorySearchQuer
     .filter((memory) => !query.scope?.length || memory.scope.some((item) => query.scope?.includes(item)))
     .map((memory) => {
       const text = searchableText(memory)
-      if (phrase && !terms.every((term) => text.includes(term))) return null
+      const matchedTerms = terms.filter((term) => text.includes(term))
+      if (phrase && matchedTerms.length === 0) return null
       let score = memory.confidence
       if (phrase && text.includes(phrase)) score += 4
-      for (const term of terms) if (text.includes(term)) score += 1
+      if (terms.length > 0) {
+        score += matchedTerms.length * 1.2 + (matchedTerms.length / terms.length) * 2
+      }
       if (memory.ruleStatus === 'confirmed') score += 1
       if (memory.depth === 'D4') score += 0.8
       else if (memory.depth === 'D3') score += 0.5

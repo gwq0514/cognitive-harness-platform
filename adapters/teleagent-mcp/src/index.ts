@@ -22,12 +22,15 @@ async function main(): Promise<void> {
   const config = runtimeConfig()
   mkdirSync(dirname(config.databasePath), { recursive: true })
   const repository = new SqliteImportRepository(config.databasePath)
-  const executor = new TeleAgentToolExecutor(new CognitiveHarnessService(repository), config)
+  const service = new CognitiveHarnessService(repository)
+  const executor = new TeleAgentToolExecutor(service, config)
+  const summaryPrompt = service.getCognitiveSummary(config.userId, config.namespace, 'system_prompt')
+  const instructions = summaryPrompt ? `${LIVE_MEMORY_PROTOCOL}\n\n${summaryPrompt}` : LIVE_MEMORY_PROTOCOL
   const server = new Server(
     { name: 'cognitive-harness-platform', version: '0.1.0' },
     {
       capabilities: { tools: {} },
-      instructions: LIVE_MEMORY_PROTOCOL,
+      instructions,
     },
   )
 
@@ -43,6 +46,7 @@ async function main(): Promise<void> {
   })
 
   await server.connect(new StdioServerTransport())
+  void service.warmup(config.userId, config.namespace).catch(() => {})
   console.error(`[cognitive-harness] MCP 已启动; user=${config.userId}; namespace=${config.namespace}; database=${config.databasePath}`)
 }
 

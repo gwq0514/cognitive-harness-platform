@@ -63,19 +63,42 @@ const memoryDraftProperties = {
 export const TELEAGENT_TOOLS: Tool[] = [
   {
     name: 'cognitive_route',
-    description: '每条真实用户消息先调用的本地轻量路由器。不返回记忆正文，只返回是否需要记忆、命中领域/类型、置信度和是否允许一跳联想。',
+    description: '兼容旧客户端的本地轻量路由；新流程按需直接调用 cognitive_context 并传入完整 query，无需先调此工具。',
     inputSchema: { type: 'object', required: ['message'], properties: { message: { type: 'string', minLength: 1, maxLength: 12000 } }, additionalProperties: false },
   },
   {
     name: 'cognitive_context',
-    description: '每条真实用户消息先调用一次的轻量动态路由；返回候选认知与 learnedPolicies，不代表本轮回答必须个性化。',
+    description: '按需召回用户相关认知与 learnedPolicies。简单寒暄或通用问答无需调用；需要个人背景、过往经历或细粒度偏好时调用，并在 query 中传入用户完整原始消息或自然语言意图。',
     inputSchema: { type: 'object', properties: {
-      keywords: { type: 'array', items: { type: 'string' } },
+      query: { type: 'string', description: '优先传入用户完整自然语言消息或意图（比零散关键词命中率更高）' },
+      keywords: { type: 'array', items: { type: 'string' }, description: '兼容旧客户端的语义线索数组；若提供 query 则优先使用 query' },
       domains: { type: 'array', items: { type: 'string', enum: lifeDomains }, maxItems: 3 },
       types: { type: 'array', items: { type: 'string', enum: contentTypes }, maxItems: 4 },
-      expandAssociations: { type: 'boolean', default: false },
+      expandAssociations: { type: 'boolean', default: true },
       maxCharacters: { type: 'integer', minimum: 300, maximum: 6000, default: 1800 },
     }, additionalProperties: false },
+  },
+  {
+    name: 'cognitive_remember',
+    description: '一键记录本轮对话中出现的新长期认知（合并导入证据+提交候选为单次调用）。当用户明确表达长期偏好、交互规则、重要近况/决定或纠正 AI 时优先调用；内部自动留存原话证据并进入管理台待审核队列。',
+    inputSchema: {
+      type: 'object',
+      required: ['userMessage', 'content'],
+      properties: {
+        userMessage: { type: 'string', minLength: 1, description: '本轮真实用户原话（仅作为证据留存）' },
+        content: { type: 'string', minLength: 1, maxLength: 4000, description: '以“用户”为主语提炼的自然语言认知（不要直接照抄原话）' },
+        type: { type: 'string', enum: contentTypes, default: 'fact' },
+        domain: { type: 'string', enum: lifeDomains, default: 'basic_cognition' },
+        depth: { type: 'string', enum: depths, default: 'D2' },
+        scope: { type: 'array', items: { type: 'string' }, description: '2-6 个适用情境或用户可能说出的同义表达' },
+        confidence: { type: 'number', minimum: 0.6, maximum: 1, default: 0.85 },
+        isDynamic: { type: 'boolean', default: false },
+        reason: { type: 'string', description: '一句话说明证据如何支持该认知' },
+        sourceAgent: { type: 'string', enum: ['teleagent', 'dsh', 'chatgpt', 'claude', 'antigravity', 'other'], default: 'antigravity' },
+        conversationId: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'cognitive_propose',
@@ -93,7 +116,7 @@ export const TELEAGENT_TOOLS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        sourceAgent: { type: 'string', enum: ['teleagent', 'dsh', 'chatgpt', 'claude', 'other'] },
+        sourceAgent: { type: 'string', enum: ['teleagent', 'dsh', 'chatgpt', 'claude', 'antigravity', 'other'] },
         format: { type: 'string' },
         messages: {
           type: 'array',
@@ -205,8 +228,11 @@ export const TELEAGENT_TOOLS: Tool[] = [
   },
   {
     name: 'cognitive_build_association_candidates',
-    description: '使用本地语义索引为既有正式记忆批量生成 related 联想候选；只生成待审核候选，不直接写入联想网络。',
-    inputSchema: { type: 'object', properties: { limitPerMemory: { type: 'integer', minimum: 1, maximum: 5, default: 3 } }, additionalProperties: false },
+    description: '使用本地 512 维语义向量为既有正式记忆批量生成 related 联想候选；可选自动接受高置信度关联。',
+    inputSchema: { type: 'object', properties: {
+      limitPerMemory: { type: 'integer', minimum: 1, maximum: 5, default: 3 },
+      autoAcceptHighConfidence: { type: 'boolean', default: false },
+    }, additionalProperties: false },
   },
   {
     name: 'cognitive_propose_association',
@@ -279,10 +305,25 @@ export class TeleAgentToolExecutor {
       case 'cognitive_route':
         return this.service.routeConversationMemory(userId, namespace, stringArg(args, 'message'))
       case 'cognitive_context':
-        return this.service.conversationContext(userId, namespace, args.keywords as string[] | undefined, args.maxCharacters as number | undefined, {
+        return this.service.conversationContext(userId, namespace, (args.keywords as string[] | undefined) ?? [], args.maxCharacters as number | undefined, {
+          query: typeof args.query === 'string' ? args.query : undefined,
           domains: args.domains as LifeDomain[] | undefined,
           types: args.types as ContentType[] | undefined,
           expandAssociations: args.expandAssociations as boolean | undefined,
+        })
+      case 'cognitive_remember':
+        return this.service.rememberConversationMemory(userId, namespace, {
+          userMessage: stringArg(args, 'userMessage'),
+          content: stringArg(args, 'content'),
+          type: args.type as ContentType | undefined,
+          domain: args.domain as LifeDomain | undefined,
+          depth: args.depth as MemoryDraft['depth'] | undefined,
+          scope: Array.isArray(args.scope) ? args.scope as string[] : undefined,
+          confidence: typeof args.confidence === 'number' ? args.confidence : undefined,
+          isDynamic: typeof args.isDynamic === 'boolean' ? args.isDynamic : undefined,
+          reason: typeof args.reason === 'string' ? args.reason : undefined,
+          sourceAgent: typeof args.sourceAgent === 'string' ? args.sourceAgent as AgentSource : 'antigravity',
+          conversationId: typeof args.conversationId === 'string' ? args.conversationId : undefined,
         })
       case 'cognitive_propose':
         return this.service.proposeConversationMemories(stringArg(args, 'importBatchId'), userId, namespace, args.inferences as Parameters<CognitiveHarnessService['proposeConversationMemories']>[3])
@@ -340,8 +381,12 @@ export class TeleAgentToolExecutor {
       case 'cognitive_list_association_candidates':
         return this.service.listAssociationCandidates(userId, namespace)
       case 'cognitive_build_association_candidates':
-        return this.service.buildAssociationCandidates(userId, namespace,
-          typeof args.limitPerMemory === 'number' ? Math.max(1, Math.min(5, Math.trunc(args.limitPerMemory))) : 3)
+        return this.service.buildAssociationCandidates(
+          userId,
+          namespace,
+          typeof args.limitPerMemory === 'number' ? Math.max(1, Math.min(5, Math.trunc(args.limitPerMemory))) : 3,
+          { autoAcceptHighConfidence: Boolean(args.autoAcceptHighConfidence) },
+        )
       case 'cognitive_propose_association':
         return this.service.proposeAssociationCandidate(userId, namespace, {
           sourceMemoryId: stringArg(args, 'sourceMemoryId'), targetMemoryId: stringArg(args, 'targetMemoryId'),

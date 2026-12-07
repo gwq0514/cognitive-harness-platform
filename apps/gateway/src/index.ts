@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { SEMANTIC_MATCH_THRESHOLD, type InitializationRun, type MemoryPatch, type MemoryRecord } from '../../../packages/core/dist/index.js'
 import { CognitiveHarnessService } from '../../../packages/sdk/dist/index.js'
 import { SqliteImportRepository } from '../../../packages/storage-sqlite/dist/index.js'
-import { parseHistoryFile, type ImportPlatform } from './import-file.js'
+import { parseHistoryFile, scanLocalAntigravityTranscripts, type ImportPlatform } from './import-file.js'
 import { CognitiveAnalyzer } from './cognitive-analyzer.js'
 import { SettingsStore } from './settings.js'
 
@@ -176,6 +176,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
       counts: {
         memories: service.listMemories(config.userId, config.namespace).length,
         candidates: service.listPendingCognitiveCandidates(config.userId, config.namespace).length,
+        associationCandidates: service.listAssociationCandidates(config.userId, config.namespace).length,
       },
       databasePath,
       embeddingModel: service.getEmbeddingModelInfo(),
@@ -217,6 +218,42 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
   }
   if (request.method === 'GET' && url.pathname === '/api/summary') {
     sendJson(response, 200, { summary: service.getCognitiveSummary(owner.userId, owner.namespace, 'markdown') })
+    return true
+  }
+  if (request.method === 'GET' && url.pathname === '/api/associations') {
+    sendJson(response, 200, service.getAssociationOverview(owner.userId, owner.namespace))
+    return true
+  }
+  if (request.method === 'POST' && url.pathname === '/api/associations/build') {
+    const input = await readJson(request)
+    const mode = input.mode === 'llm' ? 'llm' : 'embedding'
+    const config = settings.get()
+    if (mode === 'llm') {
+      const memories = service.listMemories(config.userId, config.namespace)
+      const proposals = await analyzer.analyzeAssociations(memories, config, llmApiKey)
+      const created = proposals
+        .map(item => service.proposeAssociationCandidate(config.userId, config.namespace, item))
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+      sendJson(response, 200, { mode: 'llm', createdCount: created.length, autoAcceptedCount: 0, candidates: created })
+    } else {
+      const limit = typeof input.limitPerMemory === 'number' ? Math.max(1, Math.min(5, Math.trunc(input.limitPerMemory))) : 3
+      const autoAcceptHighConfidence = Boolean(input.autoAcceptHighConfidence)
+      const created = await service.buildAssociationCandidates(config.userId, config.namespace, limit, { autoAcceptHighConfidence })
+      const autoAcceptedCount = created.filter(item => item.status === 'accepted').length
+      sendJson(response, 200, { mode: 'embedding', createdCount: created.length, autoAcceptedCount, candidates: created })
+    }
+    return true
+  }
+  const assocCandidateMatch = url.pathname.match(/^\/api\/associations\/candidates\/([^/]+)\/(accept|reject)$/u)
+  if (request.method === 'POST' && assocCandidateMatch) {
+    const candidateId = decodeURIComponent(assocCandidateMatch[1])
+    if (assocCandidateMatch[2] === 'accept') {
+      const accepted = service.acceptAssociationCandidate(candidateId, owner.userId, owner.namespace)
+      sendJson(response, accepted ? 200 : 404, { candidate: accepted })
+    } else {
+      const success = service.rejectAssociationCandidate(candidateId, owner.userId, owner.namespace)
+      sendJson(response, 200, { success })
+    }
     return true
   }
   if (request.method === 'PUT' && url.pathname === '/api/config') {
@@ -286,7 +323,31 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
     return true
   }
 
-  const importMatch = url.pathname.match(/^\/api\/import\/(chatgpt|teleagent)$/u)
+  if (request.method === 'POST' && url.pathname === '/api/import/antigravity/sync') {
+    const input = await readJson(request)
+    const maxSessions = typeof input.maxSessions === 'number' ? Math.max(1, Math.min(100, Math.trunc(input.maxSessions))) : 30
+    const parsed = scanLocalAntigravityTranscripts(undefined, maxSessions)
+    if (!parsed.messages.length) {
+      sendJson(response, 422, { error: '未在本机 Antigravity 会话目录中扫描到可导入对话。', parse: parsed })
+      return true
+    }
+    const imported = service.importHistory({
+      ...owner,
+      sourceAgent: 'antigravity',
+      format: 'antigravity-local-transcript',
+      messages: parsed.messages,
+    })
+    sendJson(response, 200, {
+      ...imported,
+      scannedFiles: parsed.scannedFiles,
+      parsedConversations: parsed.conversationCount,
+      parsedMessages: parsed.messages.length,
+      parserRejected: parsed.rejected,
+    })
+    return true
+  }
+
+  const importMatch = url.pathname.match(/^\/api\/import\/(chatgpt|teleagent|antigravity)$/u)
   if (request.method === 'POST' && importMatch) {
     const platform = importMatch[1] as ImportPlatform
     const filename = decodeURIComponent(request.headers['x-file-name']?.toString() || `${platform}.json`)
@@ -366,4 +427,6 @@ const server = createServer(async (request, response) => {
 server.listen(port, host, () => {
   console.log(`Cognitive Harness 管理台: http://${host}:${port}`)
   console.log(`记忆库: ${databasePath}`)
+  const owner = currentOwner()
+  void service.warmup(owner.userId, owner.namespace).catch(() => {})
 })

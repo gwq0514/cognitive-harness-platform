@@ -17,18 +17,18 @@ function policy(memoryId, scope) {
 
 const memories = [memory('life', 'basic_cognition', 'protocol'), memory('work', 'career'), memory('ui', 'entertainment')]
 
-test('semantic router rejects a clearly separated paraphrase below the 0.55 floor', () => {
+test('semantic router rejects a clearly separated paraphrase below the 0.48 floor', () => {
   const route = routeMemoryFromSemanticScores(memories, [
-    { memoryId: 'life', score: 0.54 }, { memoryId: 'work', score: 0.35 }, { memoryId: 'ui', score: 0.37 },
+    { memoryId: 'life', score: 0.47 }, { memoryId: 'work', score: 0.35 }, { memoryId: 'ui', score: 0.37 },
   ], 'test-model')
   assert.equal(route.useMemory, false)
   assert.deepEqual(route.matchedMemoryIds, [])
   assert.equal(route.strategy, 'local_embedding')
 })
 
-test('semantic router accepts a score exactly on the 0.55 floor', () => {
+test('semantic router accepts a score exactly on the 0.48 floor', () => {
   const route = routeMemoryFromSemanticScores(memories, [
-    { memoryId: 'life', score: 0.55 }, { memoryId: 'work', score: 0.35 }, { memoryId: 'ui', score: 0.37 },
+    { memoryId: 'life', score: 0.48 }, { memoryId: 'work', score: 0.35 }, { memoryId: 'ui', score: 0.37 },
   ], 'test-model')
   assert.equal(route.useMemory, true)
   assert.deepEqual(route.matchedMemoryIds, ['life'])
@@ -36,7 +36,7 @@ test('semantic router accepts a score exactly on the 0.55 floor', () => {
 
 test('semantic router rejects results below the semantic floor', () => {
   const route = routeMemoryFromSemanticScores(memories, [
-    { memoryId: 'life', score: 0.45 }, { memoryId: 'work', score: 0.44 }, { memoryId: 'ui', score: 0.43 },
+    { memoryId: 'life', score: 0.41 }, { memoryId: 'work', score: 0.40 }, { memoryId: 'ui', score: 0.39 },
   ], 'test-model')
   assert.equal(route.useMemory, false)
   assert.deepEqual(route.matchedMemoryIds, [])
@@ -125,12 +125,12 @@ test('semantic router authorizes a direct hit at or above 0.55 without a second 
   assert.deepEqual(route.matchedMemoryIds, ['unrelated'])
 })
 
-test('semantic router rescues two corroborating direct memories in one domain above 0.5', () => {
+test('semantic router rescues two corroborating direct memories in one domain above 0.42', () => {
   const familyHistory = { ...memory('family-history', 'family', 'episodic'), scope: ['童年家庭体验'] }
   const familyBoundary = { ...memory('family-boundary', 'family', 'episodic'), scope: ['父母相处', '边界与距离'] }
   const route = routeMemoryFromSemanticScores([familyHistory, familyBoundary], [
-    { memoryId: 'family-history', score: 0.548 },
-    { memoryId: 'family-boundary', score: 0.526 },
+    { memoryId: 'family-history', score: 0.46 },
+    { memoryId: 'family-boundary', score: 0.44 },
   ], 'test-model', '我和家里人的问题又来了')
   assert.equal(route.useMemory, true)
   assert.deepEqual(route.matchedMemoryIds, ['family-history', 'family-boundary'])
@@ -143,10 +143,19 @@ test('semantic router does not rescue dispersed sub-threshold memories across do
     memory('career', 'career', 'fact'),
     memory('reflection', 'basic_cognition', 'value'),
   ], [
-    { memoryId: 'tool', score: 0.507 },
-    { memoryId: 'career', score: 0.505 },
-    { memoryId: 'reflection', score: 0.501 },
+    { memoryId: 'tool', score: 0.45 },
+    { memoryId: 'career', score: 0.44 },
+    { memoryId: 'reflection', score: 0.43 },
   ], 'test-model', '讨论一下开发小程序的功能')
   assert.equal(route.useMemory, false)
   assert.deepEqual(route.matchedMemoryIds, [])
+})
+
+test('semantic router boosts moderate dense score when concrete lexical cue matches', () => {
+  const career = { ...memory('career-plan', 'career', 'fact'), content: '用户计划今年重点准备架构师面试和跳槽规划。', scope: ['跳槽规划', '架构师面试'] }
+  const route = routeMemoryFromSemanticScores([career], [
+    { memoryId: 'career-plan', score: 0.44 },
+  ], 'test-model', '帮我看看跳槽规划怎么安排')
+  assert.equal(route.useMemory, true)
+  assert.deepEqual(route.matchedMemoryIds, ['career-plan'])
 })

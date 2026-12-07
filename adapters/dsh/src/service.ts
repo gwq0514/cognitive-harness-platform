@@ -52,11 +52,16 @@ export class DshCognitiveMemoryService {
   }
 
   conversationContext(keywords: string[], maxCharacters = 1800, options: {
+    query?: string
     domains?: LifeDomain[]
     types?: ContentType[]
     expandAssociations?: boolean
   } = {}) {
     return this.platform.conversationContext(this.owner.userId, this.owner.namespace, keywords, maxCharacters, options)
+  }
+
+  warmup(): Promise<void> {
+    return this.platform.warmup(this.owner.userId, this.owner.namespace)
   }
 
   routeConversation(message: string) {
@@ -100,8 +105,8 @@ export class DshCognitiveMemoryService {
     return this.platform.listAssociationCandidates(this.owner.userId, this.owner.namespace)
   }
 
-  buildAssociationCandidates(limitPerMemory = 3): MemoryAssociationCandidate[] {
-    return this.platform.buildAssociationCandidates(this.owner.userId, this.owner.namespace, limitPerMemory)
+  buildAssociationCandidates(limitPerMemory = 3, options: { autoAcceptHighConfidence?: boolean } = {}): Promise<MemoryAssociationCandidate[]> {
+    return this.platform.buildAssociationCandidates(this.owner.userId, this.owner.namespace, limitPerMemory, options)
   }
 
   proposeAssociationCandidate(input: {

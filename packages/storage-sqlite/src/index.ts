@@ -40,7 +40,10 @@ export class SqliteImportRepository {
   constructor(location: string) {
     this.db = new DatabaseSync(location)
     this.db.exec('PRAGMA busy_timeout = 5000;')
-    this.backupExistingMemoriesBeforeMigration(location)
+    const schemaVersion = Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
+    if (schemaVersion < 1) {
+      this.backupExistingMemoriesBeforeMigration(location)
+    }
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -202,24 +205,27 @@ export class SqliteImportRepository {
       CREATE INDEX IF NOT EXISTS idx_memory_embeddings_owner ON memory_embeddings(user_id, namespace, model_id);
       CREATE INDEX IF NOT EXISTS idx_memory_embedding_chunks_owner ON memory_embedding_chunks(user_id, namespace, model_id);
     `)
-    this.addColumnIfMissing('memory_candidates', 'derivation_kind', "TEXT NOT NULL DEFAULT 'raw_message'")
-    this.addColumnIfMissing('memory_candidates', 'evidence_event_ids_json', 'TEXT')
-    this.addColumnIfMissing('memory_candidates', 'suggested_draft_json', 'TEXT')
-    this.addColumnIfMissing('memory_candidates', 'source_import_batch_id', 'TEXT')
-    this.addColumnIfMissing('memories', 'temporal_json', 'TEXT')
-    this.backfillMissingMemoryTemporal()
-    this.removeCandidateEventUniqueness()
-    this.db.exec(`
-      INSERT OR IGNORE INTO import_batch_events (import_batch_id, event_key)
-      SELECT import_batch_id, event_key FROM conversation_events WHERE import_batch_id IS NOT NULL;
-      UPDATE memory_candidates SET source_import_batch_id = (
-        SELECT conversation_events.import_batch_id FROM conversation_events
-        WHERE conversation_events.event_key = memory_candidates.event_key
-      ) WHERE source_import_batch_id IS NULL;
-      CREATE INDEX IF NOT EXISTS idx_batch_events_batch ON import_batch_events(import_batch_id);
-      CREATE INDEX IF NOT EXISTS idx_candidates_owner ON memory_candidates(user_id, namespace, status);
-    `)
-    this.absolutizeLegacyMemoryContent()
+    if (schemaVersion < 1) {
+      this.addColumnIfMissing('memory_candidates', 'derivation_kind', "TEXT NOT NULL DEFAULT 'raw_message'")
+      this.addColumnIfMissing('memory_candidates', 'evidence_event_ids_json', 'TEXT')
+      this.addColumnIfMissing('memory_candidates', 'suggested_draft_json', 'TEXT')
+      this.addColumnIfMissing('memory_candidates', 'source_import_batch_id', 'TEXT')
+      this.addColumnIfMissing('memories', 'temporal_json', 'TEXT')
+      this.backfillMissingMemoryTemporal()
+      this.removeCandidateEventUniqueness()
+      this.db.exec(`
+        INSERT OR IGNORE INTO import_batch_events (import_batch_id, event_key)
+        SELECT import_batch_id, event_key FROM conversation_events WHERE import_batch_id IS NOT NULL;
+        UPDATE memory_candidates SET source_import_batch_id = (
+          SELECT conversation_events.import_batch_id FROM conversation_events
+          WHERE conversation_events.event_key = memory_candidates.event_key
+        ) WHERE source_import_batch_id IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_batch_events_batch ON import_batch_events(import_batch_id);
+        CREATE INDEX IF NOT EXISTS idx_candidates_owner ON memory_candidates(user_id, namespace, status);
+      `)
+      this.absolutizeLegacyMemoryContent()
+      this.db.exec('PRAGMA user_version = 1;')
+    }
   }
 
   private backupExistingMemoriesBeforeMigration(location: string): void {
@@ -722,24 +728,34 @@ export class SqliteImportRepository {
   }
 
   listMemories(userId: string, namespace: string): MemoryRecord[] {
-    return this.db.prepare(`SELECT * FROM memories WHERE user_id = ? AND namespace = ? ORDER BY created_at DESC`).all(userId, namespace)
-      .map((row) => {
-        const evidence = this.db.prepare(`
-          SELECT conversation_events.event_id FROM memory_evidence
-          JOIN conversation_events USING(event_key) WHERE memory_evidence.memory_id = ?
-        `).all(row.memory_id).map((item) => String(item.event_id))
-        return {
-          memoryId: String(row.memory_id), userId: String(row.user_id), namespace: String(row.namespace),
-          type: row.type as MemoryRecord['type'], content: JSON.parse(String(row.content_json)),
-          domain: JSON.parse(String(row.domain_json)), depth: row.depth as MemoryRecord['depth'],
-          scope: JSON.parse(String(row.scope_json)), evidenceEventIds: evidence, confidence: Number(row.confidence),
-          temporal: row.temporal_json ? JSON.parse(String(row.temporal_json)) : undefined,
-          ruleStatus: row.rule_status as MemoryRecord['ruleStatus'], associations: JSON.parse(String(row.associations_json)),
-          isDynamic: Boolean(row.is_dynamic), pendingFollowUp: Boolean(row.pending_follow_up), version: Number(row.version),
-          predecessorMemoryId: row.predecessor_memory_id ? String(row.predecessor_memory_id) : undefined,
-          createdAt: String(row.created_at), lastVerifiedAt: String(row.last_verified_at),
-        }
-      })
+    const rows = this.db.prepare(`SELECT * FROM memories WHERE user_id = ? AND namespace = ? ORDER BY created_at DESC`).all(userId, namespace)
+    if (!rows.length) return []
+    const evidenceRows = this.db.prepare(`
+      SELECT memory_evidence.memory_id, conversation_events.event_id
+      FROM memory_evidence
+      JOIN memories ON memories.memory_id = memory_evidence.memory_id
+      JOIN conversation_events USING(event_key)
+      WHERE memories.user_id = ? AND memories.namespace = ?
+    `).all(userId, namespace)
+    const evidenceByMemoryId = new Map<string, string[]>()
+    for (const item of evidenceRows) {
+      const memoryId = String(item.memory_id)
+      const list = evidenceByMemoryId.get(memoryId) ?? []
+      list.push(String(item.event_id))
+      evidenceByMemoryId.set(memoryId, list)
+    }
+    return rows.map((row) => ({
+      memoryId: String(row.memory_id), userId: String(row.user_id), namespace: String(row.namespace),
+      type: row.type as MemoryRecord['type'], content: JSON.parse(String(row.content_json)),
+      domain: JSON.parse(String(row.domain_json)), depth: row.depth as MemoryRecord['depth'],
+      scope: JSON.parse(String(row.scope_json)), evidenceEventIds: evidenceByMemoryId.get(String(row.memory_id)) ?? [],
+      confidence: Number(row.confidence),
+      temporal: row.temporal_json ? JSON.parse(String(row.temporal_json)) : undefined,
+      ruleStatus: row.rule_status as MemoryRecord['ruleStatus'], associations: JSON.parse(String(row.associations_json)),
+      isDynamic: Boolean(row.is_dynamic), pendingFollowUp: Boolean(row.pending_follow_up), version: Number(row.version),
+      predecessorMemoryId: row.predecessor_memory_id ? String(row.predecessor_memory_id) : undefined,
+      createdAt: String(row.created_at), lastVerifiedAt: String(row.last_verified_at),
+    }))
   }
 
   /** Raw user evidence is used only as a local routing fingerprint and is never returned as context. */
@@ -878,8 +894,9 @@ export class SqliteImportRepository {
     if (!ownerIds.has(input.sourceMemoryId) || !ownerIds.has(input.targetMemoryId)) throw new Error('Association candidate memories must belong to the same owner.')
     if (!['cause', 'evidence', 'related', 'contradicts', 'evolves'].includes(input.type)) throw new Error('Unsupported association type.')
     if (!Number.isFinite(input.strength) || input.strength < 0 || input.strength > 1) throw new Error('Association strength must be between 0 and 1.')
-    const sourceMemoryId = input.sourceMemoryId < input.targetMemoryId ? input.sourceMemoryId : input.targetMemoryId
-    const targetMemoryId = input.sourceMemoryId < input.targetMemoryId ? input.targetMemoryId : input.sourceMemoryId
+    const isSymmetric = input.type === 'related' || input.type === 'contradicts'
+    const sourceMemoryId = isSymmetric && input.sourceMemoryId > input.targetMemoryId ? input.targetMemoryId : input.sourceMemoryId
+    const targetMemoryId = isSymmetric && input.sourceMemoryId > input.targetMemoryId ? input.sourceMemoryId : input.targetMemoryId
     const candidate: MemoryAssociationCandidate = {
       candidateId: identifier('association'), userId: input.userId, namespace: input.namespace,
       sourceMemoryId, targetMemoryId, type: input.type, strength: input.strength,
@@ -911,13 +928,20 @@ export class SqliteImportRepository {
     const candidate = this.listAssociationCandidates(userId, namespace).find(item => item.candidateId === candidateId)
     if (!candidate) return null
     const now = new Date().toISOString()
+    const isSymmetric = candidate.type === 'related' || candidate.type === 'contradicts'
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const forward = this.addAssociationWithoutTransaction(candidate.sourceMemoryId, userId, namespace, {
-        targetMemoryId: candidate.targetMemoryId, type: candidate.type, strength: candidate.strength,
+        targetMemoryId: candidate.targetMemoryId,
+        type: candidate.type,
+        strength: candidate.strength,
+        direction: isSymmetric ? 'bidirectional' : 'outgoing',
       })
       const reverse = this.addAssociationWithoutTransaction(candidate.targetMemoryId, userId, namespace, {
-        targetMemoryId: candidate.sourceMemoryId, type: candidate.type, strength: candidate.strength,
+        targetMemoryId: candidate.sourceMemoryId,
+        type: candidate.type,
+        strength: candidate.strength,
+        direction: isSymmetric ? 'bidirectional' : 'incoming',
       })
       if (!forward || !reverse) throw new Error('Association candidate memory is missing.')
       this.db.prepare(`UPDATE memory_association_candidates SET status = 'accepted', decided_at = ? WHERE candidate_id = ?`).run(now, candidateId)
